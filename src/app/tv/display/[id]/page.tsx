@@ -11,7 +11,13 @@ import {
   type TvCourtBoardRow,
   type TvLobbyQueueBoard,
 } from "@/services/courts";
-import { enqueueMatchAnnouncements, preloadPiperVoice, setTtsEnabled } from "@/lib/tts/piper";
+import {
+  enqueueMatchAnnouncements,
+  hasCachedPiperVoice,
+  preloadPiperVoice,
+  setTtsEnabled,
+} from "@/lib/tts/piper";
+import { TV_LIVE_CHANNEL, TV_LIVE_EVENT } from "@/lib/tv/live-channel";
 import { TtsControls } from "@/components/open-play/tts-controls";
 import {
   FocusedMatchCall,
@@ -30,6 +36,9 @@ const UUID_RE =
 const NOW_CALLING_HOLD_MS = 3 * 60 * 1000;
 /** Minimum time to show the voice boot overlay so the progress anim reads clearly. */
 const VOICE_BOOT_MIN_MS = 1600;
+/** Lobby kiosk fallback when Realtime broadcast is missed. */
+const TV_BOARD_POLL_MS = 5000;
+const TV_BOARD_DEBOUNCE_MS = 250;
 
 type NowCallingCard = {
   id: string;
@@ -95,6 +104,7 @@ export default function TvDisplayFullscreenPage() {
   const [voiceBootStatus, setVoiceBootStatus] = useState<"loading" | "error">(
     "loading"
   );
+  const [voiceFromCache, setVoiceFromCache] = useState(false);
   const announcedMatchIds = useRef<Set<string>>(new Set());
   const nextMatchesReady = useRef(false);
   const boardReady = useRef(false);
@@ -148,12 +158,32 @@ export default function TvDisplayFullscreenPage() {
       raf = requestAnimationFrame(step);
     };
 
-    tickProgress(18);
+    tickProgress(12);
 
     void (async () => {
       try {
-        tickProgress(42);
-        await preloadPiperVoice();
+        const cached = await hasCachedPiperVoice();
+        if (cancelled) return;
+        setVoiceFromCache(cached);
+
+        if (cached) {
+          tickProgress(70);
+          await preloadPiperVoice();
+          if (cancelled) return;
+          setVoiceBootProgress(100);
+          setTtsEnabled(true);
+          await new Promise((r) => setTimeout(r, 180));
+          if (!cancelled) setVoiceReady(true);
+          return;
+        }
+
+        tickProgress(20);
+        await preloadPiperVoice({
+          onProgress: (frac) => {
+            if (cancelled) return;
+            setVoiceBootProgress(20 + frac * 70);
+          },
+        });
         if (cancelled) return;
         tickProgress(92);
         const elapsed = performance.now() - started;
@@ -162,7 +192,6 @@ export default function TvDisplayFullscreenPage() {
         if (cancelled) return;
         setVoiceBootProgress(100);
         setTtsEnabled(true);
-        // Brief beat at 100% so the bar finishes visually
         await new Promise((r) => setTimeout(r, 280));
         if (cancelled) return;
         setVoiceReady(true);
@@ -281,48 +310,71 @@ export default function TvDisplayFullscreenPage() {
     let supabase: Awaited<
       ReturnType<typeof import("@/lib/supabase/client")["createClient"]>
     > | null = null;
+    let debounceTimer: ReturnType<typeof setTimeout> | null = null;
+
+    const scheduleRefresh = () => {
+      if (debounceTimer) clearTimeout(debounceTimer);
+      debounceTimer = setTimeout(() => {
+        void loadLiveData();
+      }, TV_BOARD_DEBOUNCE_MS);
+    };
+
+    const poll = setInterval(() => {
+      void loadLiveData();
+    }, TV_BOARD_POLL_MS);
 
     void (async () => {
       try {
         const { createClient } = await import("@/lib/supabase/client");
         supabase = createClient();
         channel = supabase
-          .channel("tv-display-live")
+          .channel(TV_LIVE_CHANNEL, {
+            config: { broadcast: { ack: true } },
+          })
+          .on("broadcast", { event: TV_LIVE_EVENT }, () => {
+            scheduleRefresh();
+          })
           .on(
             "postgres_changes",
             { event: "*", schema: "public", table: "courts" },
             () => {
-              void loadLiveData();
+              scheduleRefresh();
             }
           )
           .on(
             "postgres_changes",
             { event: "*", schema: "public", table: "open_play_matches" },
             () => {
-              void loadLiveData();
+              scheduleRefresh();
             }
           )
           .on(
             "postgres_changes",
             { event: "*", schema: "public", table: "open_play_match_players" },
             () => {
-              void loadLiveData();
+              scheduleRefresh();
             }
           )
           .on(
             "postgres_changes",
             { event: "*", schema: "public", table: "open_play_queue" },
             () => {
-              void loadLiveData();
+              scheduleRefresh();
             }
           )
-          .subscribe();
+          .subscribe((status) => {
+            if (status === "SUBSCRIBED") {
+              setLiveSync(true);
+            }
+          });
       } catch {
-        setLiveSync(false);
+        // Polling still keeps the board current.
       }
     })();
 
     return () => {
+      if (debounceTimer) clearTimeout(debounceTimer);
+      clearInterval(poll);
       if (channel && supabase) {
         void supabase.removeChannel(channel);
       }
@@ -525,6 +577,7 @@ export default function TvDisplayFullscreenPage() {
         <AiVoiceAgentLoader
           progress={voiceBootProgress}
           status={voiceBootStatus}
+          fromCache={voiceFromCache}
         />
       ) : null}
       <FocusedMatchCall match={focusedCall} />

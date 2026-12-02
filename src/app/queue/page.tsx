@@ -67,6 +67,7 @@ import { listCourts } from "@/services/courts";
 import { addPlayerToQueue } from "@/services/players";
 import { getBranchFeeDefaults } from "@/services/branch-services";
 import { setSessionCourts } from "@/services/sessions";
+import { broadcastTvOpenPlayUpdate } from "@/lib/tv/live-channel";
 import {
   getDemoPlayers,
   setDemoPlayers,
@@ -813,6 +814,10 @@ export default function QueuePage() {
       const supabase = createClient();
       await generateMatch(supabase, sessionId, courtId);
       await loadLiveQueue(sessionId);
+      void broadcastTvOpenPlayUpdate(supabase, {
+        reason: "generate_match",
+        branchId: branch?.id,
+      });
       toast.success(
         court
           ? `Match created on ${court.name}`
@@ -921,6 +926,10 @@ export default function QueuePage() {
         teamBIds
       );
       await loadLiveQueue(sessionId);
+      void broadcastTvOpenPlayUpdate(supabase, {
+        reason: "manual_match",
+        branchId: branch?.id,
+      });
       setManualOpen(false);
       toast.success(
         court

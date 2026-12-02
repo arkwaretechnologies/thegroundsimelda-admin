@@ -6,10 +6,12 @@ import { BrandMark } from "@/components/shared/brand-mark";
 export function AiVoiceAgentLoader({
   progress,
   status = "loading",
+  fromCache = false,
 }: {
   /** 0–100 */
   progress: number;
   status?: "loading" | "error";
+  fromCache?: boolean;
 }) {
   const pct = Math.max(0, Math.min(100, Math.round(progress)));
 
@@ -31,7 +33,9 @@ export function AiVoiceAgentLoader({
         <p className="mt-2 text-center text-sm text-white/50">
           {status === "error"
             ? "Announcements may use a fallback voice."
-            : "Preparing match callouts…"}
+            : fromCache
+              ? "Using the saved voice on this TV…"
+              : "Downloading the voice once — it will be saved in this browser."}
         </p>
 
         <div className="mt-10 w-full">
@@ -44,7 +48,13 @@ export function AiVoiceAgentLoader({
             />
           </div>
           <div className="mt-3 flex items-center justify-between text-xs tabular-nums text-white/45">
-            <span>{status === "error" ? "Continuing" : "Initializing"}</span>
+            <span>
+              {status === "error"
+                ? "Continuing"
+                : fromCache
+                  ? "Saved voice"
+                  : "First-time setup"}
+            </span>
             <span>{pct}%</span>
           </div>
         </div>

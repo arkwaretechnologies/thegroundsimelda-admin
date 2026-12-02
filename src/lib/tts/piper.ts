@@ -13,6 +13,9 @@ export const PIPER_VOICES: Record<
 const VOICE_KEY = "pv-tts-voice";
 const MUTE_KEY = "pv-tts-muted";
 const ENABLED_KEY = "pv-tts-enabled";
+const PIPER_CACHE = "houseno14-piper-v1";
+const HF_VOICE_BASE =
+  "https://huggingface.co/rhasspy/piper-voices/resolve/main/";
 
 let currentAudio: HTMLAudioElement | null = null;
 let enginePromise: Promise<unknown> | null = null;
@@ -119,6 +122,134 @@ function playAudioAndWait(audio: HTMLAudioElement, url: string): Promise<void> {
   });
 }
 
+type PiperFetchProgress = (loaded: number, total: number) => void;
+
+let fetchProgressListener: PiperFetchProgress | null = null;
+
+function piperVoiceAssetUrls(modelId: string): { onnx: string; json: string } {
+  const parts = modelId.split("-");
+  const lang = parts[0]?.split("_")[0] ?? "en";
+  const stem = `${HF_VOICE_BASE}${lang}/${parts.join("/")}/${parts.join("-")}`;
+  return { onnx: `${stem}.onnx`, json: `${stem}.onnx.json` };
+}
+
+export function piperVoiceOnnxUrl(modelId: string): string {
+  return piperVoiceAssetUrls(modelId).onnx;
+}
+
+export async function hasCachedPiperVoice(
+  voiceId?: PiperVoiceId
+): Promise<boolean> {
+  if (typeof window === "undefined" || typeof caches === "undefined") {
+    return false;
+  }
+  try {
+    const cache = await caches.open(PIPER_CACHE);
+    const modelId = PIPER_VOICES[voiceId ?? getTtsVoice()].modelId;
+    const hit = await cache.match(piperVoiceOnnxUrl(modelId));
+    return Boolean(hit);
+  } catch {
+    return false;
+  }
+}
+
+function concatChunks(chunks: Uint8Array[]): Uint8Array {
+  const total = chunks.reduce((sum, c) => sum + c.length, 0);
+  const out = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    out.set(chunk, offset);
+    offset += chunk.length;
+  }
+  return out;
+}
+
+async function bufferWithProgress(
+  url: string,
+  res: Response
+): Promise<Response> {
+  if (!res.body) {
+    return new Response(await res.arrayBuffer(), {
+      status: res.status,
+      statusText: res.statusText,
+      headers: res.headers,
+    });
+  }
+
+  const total = Number(res.headers.get("Content-Length") ?? 0);
+  const reader = res.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let loaded = 0;
+
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    chunks.push(value);
+    loaded += value.length;
+    if (url.endsWith(".onnx") && total > 0) {
+      fetchProgressListener?.(loaded, total);
+    }
+  }
+
+  const body = concatChunks(chunks);
+  return new Response(body.buffer as ArrayBuffer, {
+    status: res.status,
+    statusText: res.statusText,
+    headers: res.headers,
+  });
+}
+
+async function fetchThroughCache(url: string): Promise<Response> {
+  let cache: Cache | null = null;
+  try {
+    cache = await caches.open(PIPER_CACHE);
+    const hit = await cache.match(url);
+    if (hit) return hit;
+  } catch {
+    cache = null;
+  }
+
+  const res = await fetch(url);
+  if (!res.ok) throw new Error("Could not fetch: " + url);
+
+  const buffered = await bufferWithProgress(url, res);
+  if (cache && buffered.ok) {
+    try {
+      await cache.put(url, buffered.clone());
+    } catch {
+      // Quota or opaque response — still usable this session.
+    }
+  }
+  return buffered;
+}
+
+/** Matches piper-tts-web FetchProvider: JSON for .json, blob URL otherwise. */
+class CachedFetchProvider {
+  #memory = new Map<string, unknown>();
+  #blobs: string[] = [];
+
+  destroy() {
+    for (const url of this.#blobs) URL.revokeObjectURL(url);
+    this.#blobs = [];
+    this.#memory.clear();
+  }
+
+  async fetch(url: string) {
+    const cached = this.#memory.get(url);
+    if (cached !== undefined) return cached;
+
+    const res = await fetchThroughCache(url);
+    const value = url.endsWith(".json")
+      ? await res.json()
+      : URL.createObjectURL(await res.blob());
+    if (typeof value === "string" && value.startsWith("blob:")) {
+      this.#blobs.push(value);
+    }
+    this.#memory.set(url, value);
+    return value;
+  }
+}
+
 async function getEngine() {
   if (!enginePromise) {
     enginePromise = (async () => {
@@ -128,7 +259,11 @@ async function getEngine() {
         "return import('/piper-tts-web.js')"
       ) as () => Promise<typeof import("piper-tts-web")>;
       const mod = await load();
-      return new mod.PiperWebEngine();
+      const provider = new CachedFetchProvider();
+      return new mod.PiperWebEngine({
+        voiceProvider: new mod.HuggingFaceVoiceProvider({ provider }),
+        phonemizeRuntime: new mod.PhonemizeWebRuntime({ provider }),
+      });
     })().catch((err) => {
       enginePromise = null;
       throw err;
@@ -138,6 +273,7 @@ async function getEngine() {
 }
 
 type LoadingCallback = (voiceLabel: string) => void;
+type ProgressCallback = (progress: number) => void;
 
 type PiperEngine = {
   generate: (
@@ -158,10 +294,12 @@ let preloadPromise: Promise<void> | null = null;
 
 /**
  * Warm Piper engine + selected voice model without playing audio.
- * Populates browser HTTP cache so a new display tab starts faster.
+ * Persists ONNX/json in Cache Storage so later TV loads skip HuggingFace.
  */
 export async function preloadPiperVoice(opts?: {
   onLoading?: LoadingCallback;
+  /** 0–1 while the voice ONNX is downloading (cache miss). */
+  onProgress?: ProgressCallback;
 }): Promise<void> {
   if (typeof window === "undefined") return;
 
@@ -177,11 +315,22 @@ export async function preloadPiperVoice(opts?: {
         opts?.onLoading?.(voice.label);
       }
 
-      const engine = (await getEngine()) as PiperEngine;
-      const response = await engine.generate("Ready.", modelId, 0);
-      loadedVoices.add(modelId);
-      // Discard blob — warmup only, no playback
-      void response.file;
+      if (opts?.onProgress) {
+        fetchProgressListener = (loaded, total) => {
+          if (total > 0) opts.onProgress?.(Math.min(1, loaded / total));
+        };
+      }
+
+      try {
+        const engine = (await getEngine()) as PiperEngine;
+        const response = await engine.generate("Ready.", modelId, 0);
+        loadedVoices.add(modelId);
+        opts?.onProgress?.(1);
+        // Discard blob — warmup only, no playback
+        void response.file;
+      } finally {
+        fetchProgressListener = null;
+      }
     })().finally(() => {
       preloadPromise = null;
     });
