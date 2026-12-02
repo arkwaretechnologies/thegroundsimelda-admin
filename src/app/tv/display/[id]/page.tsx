@@ -67,6 +67,7 @@ function emptyQueueBoard(): TvLobbyQueueBoard {
     session_id: null,
     matching_style: "auto_balanced",
     next_matches: [],
+    preview_matches: [],
     waiting: [],
   };
 }
@@ -508,6 +509,7 @@ export default function TvDisplayFullscreenPage() {
   }, [now]);
 
   const nextMatches = queueBoard.next_matches.slice(0, 3);
+  const previewMatches = queueBoard.preview_matches.slice(0, 3);
 
   const nowCalling = useMemo(() => {
     const byCourt = new Map<string, NowCallingCard>();
@@ -568,7 +570,9 @@ export default function TvDisplayFullscreenPage() {
     );
   }, [nextMatches, board, calledHold]);
 
-  const upcoming = nextMatches.filter((m) => !m.court_name?.trim());
+  const upcoming = nextMatches.filter(
+    (m) => m.source === "assigned" && !m.court_name?.trim()
+  );
   const waiting = queueBoard.waiting;
 
   return (
@@ -666,94 +670,145 @@ export default function TvDisplayFullscreenPage() {
                 </div>
 
                 <div className="flex flex-1 flex-col gap-8">
-                  <div className="grid flex-1 grid-cols-1 gap-8 lg:grid-cols-5">
-                    <div className="lg:col-span-3">
-                      <p className="mb-3 text-sm font-semibold uppercase tracking-[0.2em] text-emerald-300/80">
-                        Now Calling
-                      </p>
-                      <div className="grid grid-cols-1 gap-4 xl:grid-cols-2">
-                        {nowCalling.length === 0 ? (
-                          <div className="rounded-3xl border border-white/10 bg-white/5 p-10 text-center text-white/40 backdrop-blur-xl xl:col-span-2">
-                            No matches on court yet
-                          </div>
-                        ) : (
-                          nowCalling.map((match, index) => (
-                            <motion.div
-                              key={match.id}
-                              initial={{ scale: 0.95, opacity: 0 }}
-                              animate={{ scale: 1, opacity: 1 }}
-                              transition={{
-                                type: "spring",
-                                stiffness: 200,
-                                damping: 18,
-                                delay: index * 0.05,
-                              }}
-                              className="rounded-3xl border border-amber-400/40 bg-amber-500/10 p-6 shadow-2xl shadow-amber-500/10 backdrop-blur-xl"
-                            >
-                              <p className="text-sm font-medium uppercase tracking-wide text-amber-300">
-                                {match.court_name}
-                              </p>
-
-                              <div className="mt-5 space-y-3">
-                                <div>
-                                  <p className="text-xs font-medium uppercase tracking-wide text-white/40">
-                                    Team A
-                                  </p>
-                                  <p className="mt-1 text-2xl font-bold leading-snug tracking-tight">
-                                    {match.team_a.join(" & ") || "—"}
-                                  </p>
-                                </div>
-                                <p className="text-center text-xs font-bold uppercase tracking-[0.35em] text-amber-300/60">
-                                  vs
-                                </p>
-                                <div>
-                                  <p className="text-xs font-medium uppercase tracking-wide text-white/40">
-                                    Team B
-                                  </p>
-                                  <p className="mt-1 text-2xl font-bold leading-snug tracking-tight">
-                                    {match.team_b.join(" & ") || "—"}
-                                  </p>
-                                </div>
-                              </div>
-                            </motion.div>
-                          ))
-                        )}
-                      </div>
-                    </div>
-
-                    <div className="lg:col-span-2">
-                      <p className="mb-3 text-sm font-semibold uppercase tracking-[0.2em] text-white/50">
-                        Waiting List
-                      </p>
-                      {waiting.length === 0 ? (
-                        <div className="rounded-3xl border border-white/10 bg-white/5 p-10 text-center text-white/40 backdrop-blur-xl">
-                          No players waiting
+                  <div>
+                    <p className="mb-3 text-sm font-semibold uppercase tracking-[0.2em] text-emerald-300/80">
+                      Now Calling
+                    </p>
+                    <div className="grid grid-cols-1 gap-4 xl:grid-cols-2">
+                      {nowCalling.length === 0 ? (
+                        <div className="rounded-3xl border border-white/10 bg-white/5 p-10 text-center text-white/40 backdrop-blur-xl xl:col-span-2">
+                          No matches on court yet
                         </div>
                       ) : (
-                        <div className="grid grid-cols-1 gap-3">
-                          {waiting.map((q, i) => (
-                            <div
-                              key={q.id}
-                              className="flex items-center justify-between rounded-2xl border border-white/10 bg-white/5 px-5 py-4 backdrop-blur-xl"
-                            >
-                              <div className="flex items-center gap-4">
-                                <span className="flex h-10 w-10 items-center justify-center rounded-xl bg-emerald-500/15 font-mono text-lg font-bold text-emerald-300">
-                                  {q.position ?? i + 1}
-                                </span>
-                                <p className="text-xl font-medium">
-                                  {q.full_name}
+                        nowCalling.map((match, index) => (
+                          <motion.div
+                            key={match.id}
+                            initial={{ scale: 0.95, opacity: 0 }}
+                            animate={{ scale: 1, opacity: 1 }}
+                            transition={{
+                              type: "spring",
+                              stiffness: 200,
+                              damping: 18,
+                              delay: index * 0.05,
+                            }}
+                            className="rounded-3xl border border-amber-400/40 bg-amber-500/10 p-6 shadow-2xl shadow-amber-500/10 backdrop-blur-xl"
+                          >
+                            <p className="text-sm font-medium uppercase tracking-wide text-amber-300">
+                              {match.court_name}
+                            </p>
+
+                            <div className="mt-5 space-y-3">
+                              <div>
+                                <p className="text-xs font-medium uppercase tracking-wide text-white/40">
+                                  Team A
+                                </p>
+                                <p className="mt-1 text-2xl font-bold leading-snug tracking-tight">
+                                  {match.team_a.join(" & ") || "—"}
                                 </p>
                               </div>
-                              {q.priority > 0 ? (
-                                <span className="rounded-full bg-primary/20 px-3 py-1 text-xs font-semibold text-emerald-300">
-                                  Priority
-                                </span>
-                              ) : null}
+                              <p className="text-center text-xs font-bold uppercase tracking-[0.35em] text-amber-300/60">
+                                vs
+                              </p>
+                              <div>
+                                <p className="text-xs font-medium uppercase tracking-wide text-white/40">
+                                  Team B
+                                </p>
+                                <p className="mt-1 text-2xl font-bold leading-snug tracking-tight">
+                                  {match.team_b.join(" & ") || "—"}
+                                </p>
+                              </div>
                             </div>
-                          ))}
-                        </div>
+                          </motion.div>
+                        ))
                       )}
                     </div>
+                  </div>
+
+                  <div>
+                    <p className="mb-3 text-sm font-semibold uppercase tracking-[0.2em] text-emerald-300/80">
+                      Next Match Preview
+                    </p>
+                    {previewMatches.length === 0 ? (
+                      <div className="rounded-2xl border border-white/10 bg-white/[0.04] px-6 py-5 text-sm text-white/35 backdrop-blur-xl">
+                        Waiting for more players…
+                      </div>
+                    ) : (
+                      <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3">
+                        {previewMatches.map((match, index) => (
+                          <motion.div
+                            key={match.id}
+                            initial={{ scale: 0.97, opacity: 0 }}
+                            animate={{ scale: 1, opacity: 1 }}
+                            transition={{
+                              type: "spring",
+                              stiffness: 200,
+                              damping: 18,
+                              delay: index * 0.05,
+                            }}
+                            className="rounded-3xl border border-emerald-400/35 bg-emerald-500/10 p-6 shadow-2xl shadow-emerald-500/10 backdrop-blur-xl"
+                          >
+                            <p className="text-sm font-medium uppercase tracking-wide text-emerald-300">
+                              Waiting for a court
+                            </p>
+                            <div className="mt-5 space-y-3">
+                              <div>
+                                <p className="text-xs font-medium uppercase tracking-wide text-white/40">
+                                  Team A
+                                </p>
+                                <p className="mt-1 text-2xl font-bold leading-snug tracking-tight">
+                                  {match.team_a.join(" & ") || "—"}
+                                </p>
+                              </div>
+                              <p className="text-center text-xs font-bold uppercase tracking-[0.35em] text-emerald-300/60">
+                                vs
+                              </p>
+                              <div>
+                                <p className="text-xs font-medium uppercase tracking-wide text-white/40">
+                                  Team B
+                                </p>
+                                <p className="mt-1 text-2xl font-bold leading-snug tracking-tight">
+                                  {match.team_b.join(" & ") || "—"}
+                                </p>
+                              </div>
+                            </div>
+                          </motion.div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+
+                  <div>
+                    <p className="mb-3 text-sm font-semibold uppercase tracking-[0.2em] text-white/50">
+                      Waiting List
+                    </p>
+                    {waiting.length === 0 ? (
+                      <div className="rounded-2xl border border-white/10 bg-white/5 px-6 py-5 text-center text-sm text-white/40 backdrop-blur-xl">
+                        No players waiting
+                      </div>
+                    ) : (
+                      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-3">
+                        {waiting.map((q, i) => (
+                          <div
+                            key={q.id}
+                            className="flex items-center justify-between rounded-2xl border border-white/10 bg-white/5 px-5 py-4 backdrop-blur-xl"
+                          >
+                            <div className="flex items-center gap-4">
+                              <span className="flex h-10 w-10 items-center justify-center rounded-xl bg-emerald-500/15 font-mono text-lg font-bold text-emerald-300">
+                                {q.position ?? i + 1}
+                              </span>
+                              <p className="text-xl font-medium">
+                                {q.full_name}
+                              </p>
+                            </div>
+                            {q.priority > 0 ? (
+                              <span className="rounded-full bg-primary/20 px-3 py-1 text-xs font-semibold text-emerald-300">
+                                Priority
+                              </span>
+                            ) : null}
+                          </div>
+                        ))}
+                      </div>
+                    )}
                   </div>
 
                   <div>

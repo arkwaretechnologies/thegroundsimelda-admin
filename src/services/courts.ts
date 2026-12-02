@@ -195,8 +195,20 @@ export type TvLobbyQueueBoard = {
   session_id: string | null;
   matching_style: string;
   next_matches: TvNextMatch[];
+  preview_matches: TvNextMatch[];
   waiting: TvWaitingPlayer[];
 };
+
+function mapTvNextMatch(m: Record<string, unknown>): TvNextMatch {
+  return {
+    id: String(m.id),
+    source: m.source === "assigned" ? "assigned" : "preview",
+    status: String(m.status ?? "preview"),
+    court_name: (m.court_name as string | null) ?? null,
+    team_a: Array.isArray(m.team_a) ? (m.team_a as string[]) : [],
+    team_b: Array.isArray(m.team_b) ? (m.team_b as string[]) : [],
+  };
+}
 
 /** Lobby TV queue: next 3 paired matches + remaining waiting list. */
 export async function listTvLobbyQueueBoard(
@@ -210,20 +222,21 @@ export async function listTvLobbyQueueBoard(
   if (error) throw new Error(error.message);
 
   const payload = (data ?? {}) as Record<string, unknown>;
-  const nextMatches = (payload.next_matches as Array<Record<string, unknown>> | null) ?? [];
+  const nextMatches = ((payload.next_matches as Array<Record<string, unknown>> | null) ?? []).map(
+    mapTvNextMatch
+  );
+  const previewRaw = payload.preview_matches as Array<Record<string, unknown>> | null;
+  const previewMatches =
+    previewRaw != null
+      ? previewRaw.map(mapTvNextMatch)
+      : nextMatches.filter((m) => m.source === "preview");
   const waiting = (payload.waiting as Array<Record<string, unknown>> | null) ?? [];
 
   return {
     session_id: (payload.session_id as string | null) ?? null,
     matching_style: (payload.matching_style as string) ?? "auto_balanced",
-    next_matches: nextMatches.map((m) => ({
-      id: String(m.id),
-      source: m.source === "assigned" ? "assigned" : "preview",
-      status: String(m.status ?? "preview"),
-      court_name: (m.court_name as string | null) ?? null,
-      team_a: Array.isArray(m.team_a) ? (m.team_a as string[]) : [],
-      team_b: Array.isArray(m.team_b) ? (m.team_b as string[]) : [],
-    })),
+    next_matches: nextMatches,
+    preview_matches: previewMatches,
     waiting: waiting.map((w, i) => ({
       id: String(w.id),
       full_name: String(w.full_name ?? "Player"),
