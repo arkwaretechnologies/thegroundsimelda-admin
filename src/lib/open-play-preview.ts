@@ -1,4 +1,8 @@
-import type { MatchingStyle } from "@/lib/constants";
+import {
+  MATCHING_STYLES,
+  SKILL_LEVELS,
+  type MatchingStyle,
+} from "@/lib/constants";
 import type { QueueEntry } from "@/types";
 
 export type PreviewMatch = {
@@ -90,7 +94,7 @@ function toPreviewMatch(
 
 /**
  * Build up to `limit` next-match previews from an ordered waiting list.
- * Waiting order must already be priority desc, joined_at asc.
+ * Waiting order must already be position asc, joined_at asc.
  */
 export function buildOpenPlayPreviewBoard(
   waitingOrdered: QueueEntry[],
@@ -142,4 +146,117 @@ export function firstPreviewPlayers(
     return waitingOrdered.slice(0, 4);
   }
   return [...match.team_a, ...match.team_b];
+}
+
+export type TvWaitingPoolRow = {
+  id: string;
+  full_name?: string | null;
+  priority?: number | null;
+  position?: number | null;
+  joined_at?: string | null;
+  lane?: string | null;
+  skill_level?: string | null;
+  gender?: string | null;
+  elo?: number | null;
+};
+
+function isMatchingStyle(value: string): value is MatchingStyle {
+  return (MATCHING_STYLES as readonly string[]).includes(value);
+}
+
+/** Same lane/skill pool Open Play Queue uses for Next Match Preview (default tab / generate). */
+export function waitingPoolForTvPreview(
+  waitingAll: QueueEntry[],
+  style: MatchingStyle
+): QueueEntry[] {
+  if (style === "auto_balanced" || style === "mixed_doubles") {
+    return waitingAll.filter((q) => (q.lane ?? "main") === "main");
+  }
+  if (style === "winner_loser") {
+    for (const lane of ["main", "winner", "loser"]) {
+      const group = waitingAll.filter((q) => (q.lane ?? "main") === lane);
+      if (group.length >= 4) return group;
+    }
+    return waitingAll.filter((q) => (q.lane ?? "main") === "main");
+  }
+  if (style === "skill_separated" || style === "skill_courts") {
+    for (const skill of SKILL_LEVELS) {
+      const group = waitingAll.filter(
+        (q) => (q.skill_level ?? "intermediate") === skill
+      );
+      if (group.length >= 4) return group;
+    }
+  }
+  return waitingAll;
+}
+
+export function mapTvWaitingPoolToQueueEntry(
+  row: TvWaitingPoolRow,
+  index: number
+): QueueEntry {
+  const name = row.full_name?.trim() || "Player";
+  const joined = row.joined_at ?? new Date(0).toISOString();
+  const gender = row.gender ?? null;
+  return {
+    id: row.id,
+    branch_id: "",
+    member_id: null,
+    position: row.position ?? index + 1,
+    status: "waiting",
+    priority: row.priority ?? 0,
+    party_size: 1,
+    joined_at: joined,
+    called_at: null,
+    paused: false,
+    lane: row.lane ?? "main",
+    skill_level: row.skill_level ?? null,
+    gender,
+    member: {
+      id: row.id,
+      branch_id: "",
+      member_code: "",
+      full_name: name,
+      email: null,
+      phone: null,
+      avatar_url: null,
+      date_of_birth: null,
+      gender,
+      status: "active",
+      rfid_tag: null,
+      elo_rating: Number.isFinite(Number(row.elo)) ? Number(row.elo) : 1000,
+      wallet_balance: 0,
+      notes: null,
+      joined_at: joined,
+      created_at: joined,
+      updated_at: joined,
+    },
+  };
+}
+
+/**
+ * TV Next Match Preview using the same pairing as Open Play Queue.
+ */
+export function buildTvLobbyPreview(
+  pool: TvWaitingPoolRow[],
+  matchingStyle: string
+): PreviewBoard {
+  const style: MatchingStyle = isMatchingStyle(matchingStyle)
+    ? matchingStyle
+    : "auto_balanced";
+
+  const waitingAll = pool
+    .map((row, i) => mapTvWaitingPoolToQueueEntry(row, i))
+    .sort(
+      (a, b) =>
+        (a.position ?? Number.MAX_SAFE_INTEGER) -
+          (b.position ?? Number.MAX_SAFE_INTEGER) ||
+        a.joined_at.localeCompare(b.joined_at) ||
+        a.id.localeCompare(b.id)
+    );
+
+  return buildOpenPlayPreviewBoard(
+    waitingPoolForTvPreview(waitingAll, style),
+    style,
+    12
+  );
 }

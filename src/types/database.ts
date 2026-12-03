@@ -3059,7 +3059,11 @@ export type Database = {
         Returns: undefined
       }
       generate_open_play_match: {
-        Args: { p_court_id: string; p_session_id: string }
+        Args: {
+          p_court_id: string
+          p_session_id: string
+          p_queue_ids?: string[] | null
+        }
         Returns: string
       }
       get_admin_role: { Args: never; Returns: string }

@@ -58,7 +58,17 @@ export const useAuthStore = create<AuthState>()(
         role: state.role,
         isDemoMode: state.isDemoMode,
       }),
-      onRehydrateStorage: () => (state) => {
+      onRehydrateStorage: () => (state, error) => {
+        if (error) {
+          useAuthStore.setState({
+            _hasHydrated: true,
+            staff: null,
+            branch: null,
+            role: null,
+            isDemoMode: false,
+          });
+          return;
+        }
         // Drop legacy demo sessions; demo mode is no longer supported.
         if (state?.isDemoMode) {
           clearDemoCookie();

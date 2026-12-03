@@ -234,7 +234,7 @@ export async function listQueue(client: Client, sessionId: string) {
     )
     .eq("session_id", sessionId)
     .in("status", ["waiting", "playing", "called"])
-    .order("priority", { ascending: false })
+    .order("position", { ascending: true, nullsFirst: false })
     .order("joined_at", { ascending: true });
 
   if (error) throw error;
@@ -319,6 +319,38 @@ export function mapLiveQueueToEntry(row: LiveQueueRow, index: number): QueueEntr
   };
 }
 
+export async function reorderQueueEntries(
+  client: Client,
+  orderedIds: string[]
+) {
+  const updates = orderedIds.map((id, index) =>
+    (client as SupabaseClient)
+      .from("open_play_queue")
+      .update({ position: index + 1 })
+      .eq("id", id)
+  );
+  const results = await Promise.all(updates);
+  const failed = results.find((r) => r.error);
+  if (failed?.error) throw failed.error;
+}
+
+export async function skipQueueEntryToBottom(
+  client: Client,
+  sessionId: string,
+  entryId: string
+) {
+  const rows = await listQueue(client, sessionId);
+  const waiterIds = rows
+    .filter(
+      (r) =>
+        (r.status === "waiting" || r.status === "called") && !r.paused
+    )
+    .map((r) => r.id);
+  if (!waiterIds.includes(entryId)) return;
+  const next = [...waiterIds.filter((id) => id !== entryId), entryId];
+  await reorderQueueEntries(client, next);
+}
+
 export async function skipQueuePlayer(client: Client, entryId: string) {
   const { error } = await (client as SupabaseClient)
     .from("open_play_queue")
@@ -375,11 +407,13 @@ export async function setQueuePaused(
 export async function generateMatch(
   client: Client,
   sessionId: string,
-  courtId: string | null
+  courtId: string | null,
+  queueIds?: string[]
 ) {
   const { data, error } = await client.rpc("generate_open_play_match", {
     p_session_id: sessionId,
     p_court_id: courtId as string,
+    p_queue_ids: queueIds ?? null,
   });
   if (error) throw error;
   return data as string;

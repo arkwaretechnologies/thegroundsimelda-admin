@@ -36,12 +36,16 @@ export function DashboardShell({
         persist?: {
           hasHydrated?: () => boolean;
           onFinishHydration?: (cb: () => void) => () => void;
+          rehydrate?: () => Promise<void> | void;
         };
       }
     ).persist;
 
-    const finish = () => useAuthStore.setState({ _hasHydrated: true });
+    const finish = () => {
+      useAuthStore.setState({ _hasHydrated: true });
+    };
 
+    // Already done (common after Strict Mode remount).
     if (persistApi?.hasHydrated?.()) {
       finish();
       return;
@@ -49,7 +53,27 @@ export function DashboardShell({
 
     const unsub = persistApi?.onFinishHydration?.(finish);
 
+    // Kick rehydrate in case the first attempt raced with mount/unmount.
+    try {
+      void persistApi?.rehydrate?.();
+    } catch {
+      // ignore storage errors; timeout below still unblocks UI
+    }
+
+    // Never leave the shell on PageSkeleton forever.
+    const timeout = window.setTimeout(() => {
+      if (!useAuthStore.getState()._hasHydrated) {
+        finish();
+      }
+    }, 1500);
+
+    // If hydration completed between hasHydrated() check and subscribe.
+    if (persistApi?.hasHydrated?.()) {
+      finish();
+    }
+
     return () => {
+      window.clearTimeout(timeout);
       unsub?.();
     };
   }, [hasHydrated]);
@@ -91,10 +115,19 @@ export function DashboardShell({
     };
   }, [hasHydrated, staff?.id, router, setSession, clearSession]);
 
-  if (!hasHydrated || !staff) {
+  // Hydrating: show skeleton. Hydrated with no staff: redirect without trapping UI.
+  if (!hasHydrated) {
     return (
       <div className="min-h-screen p-6">
         <PageSkeleton />
+      </div>
+    );
+  }
+
+  if (!staff) {
+    return (
+      <div className="flex min-h-screen items-center justify-center p-6 text-sm text-muted-foreground">
+        Redirecting to sign in…
       </div>
     );
   }

@@ -2,24 +2,35 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 
 export const TV_LIVE_CHANNEL = "tv-display-live";
 export const TV_LIVE_EVENT = "open-play-updated";
+export const TV_RECALL_EVENT = "open-play-recall";
 
-export type TvOpenPlayUpdateReason = "generate_match" | "manual_match";
+export type TvOpenPlayUpdateReason =
+  | "generate_match"
+  | "manual_match"
+  | "reorder_queue"
+  | "skip_queue"
+  | "end_match";
 
 export type TvOpenPlayUpdatePayload = {
   reason: TvOpenPlayUpdateReason;
   branchId?: string | null;
 };
 
+export type TvRecallPayload = {
+  matchId: string;
+  courtName: string;
+  teamA: string[];
+  teamB: string[];
+  branchId?: string | null;
+};
+
 const SUBSCRIBE_TIMEOUT_MS = 2500;
 
-/**
- * Notify lobby TVs to refetch queue/court boards after a match is created.
- * Failures are ignored so staff flow is never blocked by a missed broadcast.
- */
-export async function broadcastTvOpenPlayUpdate(
+async function broadcastOnLiveChannel(
   supabase: SupabaseClient,
-  payload: TvOpenPlayUpdatePayload
-): Promise<void> {
+  event: string,
+  payload: Record<string, unknown>
+): Promise<boolean> {
   const channel = supabase.channel(TV_LIVE_CHANNEL, {
     config: { broadcast: { ack: true } },
   });
@@ -39,16 +50,46 @@ export async function broadcastTvOpenPlayUpdate(
       });
     });
 
-    if (!subscribed) return;
+    if (!subscribed) return false;
 
     await channel.send({
       type: "broadcast",
-      event: TV_LIVE_EVENT,
+      event,
       payload,
     });
+    return true;
   } catch {
-    // TV poll fallback still refreshes the board.
+    return false;
   } finally {
     void supabase.removeChannel(channel);
   }
+}
+
+/**
+ * Notify lobby TVs to refetch queue/court boards after a match is created.
+ * Failures are ignored so staff flow is never blocked by a missed broadcast.
+ */
+export async function broadcastTvOpenPlayUpdate(
+  supabase: SupabaseClient,
+  payload: TvOpenPlayUpdatePayload
+): Promise<void> {
+  await broadcastOnLiveChannel(
+    supabase,
+    TV_LIVE_EVENT,
+    payload as unknown as Record<string, unknown>
+  );
+}
+
+/**
+ * Staff Recall from Open Play Queue — TV speaks and pins Now Calling.
+ */
+export async function broadcastTvRecall(
+  supabase: SupabaseClient,
+  payload: TvRecallPayload
+): Promise<boolean> {
+  return broadcastOnLiveChannel(
+    supabase,
+    TV_RECALL_EVENT,
+    payload as unknown as Record<string, unknown>
+  );
 }

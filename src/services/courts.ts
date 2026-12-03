@@ -2,6 +2,7 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 import type { Database } from "@/types/database";
 import type { Court } from "@/types";
 import type { CourtStatus, SkillLevel } from "@/lib/constants";
+import { buildTvLobbyPreview } from "@/lib/open-play-preview";
 
 type Client = SupabaseClient<Database>;
 
@@ -222,26 +223,60 @@ export async function listTvLobbyQueueBoard(
   if (error) throw new Error(error.message);
 
   const payload = (data ?? {}) as Record<string, unknown>;
-  const nextMatches = ((payload.next_matches as Array<Record<string, unknown>> | null) ?? []).map(
-    mapTvNextMatch
+  const matchingStyle =
+    (payload.matching_style as string) ?? "auto_balanced";
+  const nextMatches = (
+    (payload.next_matches as Array<Record<string, unknown>> | null) ?? []
+  )
+    .map(mapTvNextMatch)
+    .filter((m) => m.source === "assigned" && Boolean(m.court_name?.trim()));
+
+  const upcomingMatches = (
+    (payload.upcoming_matches as Array<Record<string, unknown>> | null) ?? []
+  )
+    .map(mapTvNextMatch)
+    .filter((m) => m.source === "assigned");
+
+  const poolRaw =
+    (payload.waiting_pool as Array<Record<string, unknown>> | null) ??
+    (payload.waiting as Array<Record<string, unknown>> | null) ??
+    [];
+  const pool = poolRaw.map((row) => ({
+    id: String(row.id),
+    full_name: (row.full_name as string | null) ?? "Player",
+    priority: Number(row.priority ?? 0),
+    position:
+      row.position == null ? null : Number(row.position),
+    joined_at: (row.joined_at as string | null) ?? null,
+    lane: (row.lane as string | null) ?? "main",
+    skill_level: (row.skill_level as string | null) ?? null,
+    gender: (row.gender as string | null) ?? null,
+    elo: Number(row.elo ?? 1000),
+  }));
+
+  const previewBoard = buildTvLobbyPreview(pool, matchingStyle);
+  // Show every assigned upcoming match; waitlist previews only fill after them.
+  const waitlistPreviews: TvNextMatch[] = previewBoard.next_matches.map(
+    (m) => ({
+      id: m.id,
+      source: "preview" as const,
+      status: "preview",
+      court_name: null,
+      team_a: m.team_a_names,
+      team_b: m.team_b_names,
+    })
   );
-  const previewRaw = payload.preview_matches as Array<Record<string, unknown>> | null;
-  const previewMatches =
-    previewRaw != null
-      ? previewRaw.map(mapTvNextMatch)
-      : nextMatches.filter((m) => m.source === "preview");
-  const waiting = (payload.waiting as Array<Record<string, unknown>> | null) ?? [];
 
   return {
     session_id: (payload.session_id as string | null) ?? null,
-    matching_style: (payload.matching_style as string) ?? "auto_balanced",
+    matching_style: matchingStyle,
     next_matches: nextMatches,
-    preview_matches: previewMatches,
-    waiting: waiting.map((w, i) => ({
-      id: String(w.id),
-      full_name: String(w.full_name ?? "Player"),
-      priority: Number(w.priority ?? 0),
-      position: (w.position as number | null) ?? i + 1,
+    preview_matches: [...upcomingMatches, ...waitlistPreviews],
+    waiting: previewBoard.waiting.map((w, i) => ({
+      id: w.id,
+      full_name: w.member?.full_name ?? "Player",
+      priority: w.priority,
+      position: w.position ?? i + 1,
     })),
   };
 }

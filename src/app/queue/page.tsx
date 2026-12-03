@@ -1,7 +1,22 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useState, type CSSProperties, type ReactNode } from "react";
 import { motion, AnimatePresence } from "framer-motion";
+import {
+  DndContext,
+  PointerSensor,
+  closestCenter,
+  useSensor,
+  useSensors,
+  type DragEndEvent,
+} from "@dnd-kit/core";
+import {
+  SortableContext,
+  arrayMove,
+  useSortable,
+  verticalListSortingStrategy,
+} from "@dnd-kit/sortable";
+import { CSS } from "@dnd-kit/utilities";
 import {
   Pause,
   Play,
@@ -22,6 +37,8 @@ import {
   Users,
   Coffee,
   RotateCcw,
+  GripVertical,
+  Megaphone,
 } from "lucide-react";
 import { toast } from "sonner";
 import { DashboardShell } from "@/components/layout/dashboard-shell";
@@ -67,7 +84,10 @@ import { listCourts } from "@/services/courts";
 import { addPlayerToQueue } from "@/services/players";
 import { getBranchFeeDefaults } from "@/services/branch-services";
 import { setSessionCourts } from "@/services/sessions";
-import { broadcastTvOpenPlayUpdate } from "@/lib/tv/live-channel";
+import {
+  broadcastTvOpenPlayUpdate,
+  broadcastTvRecall,
+} from "@/lib/tv/live-channel";
 import {
   getDemoPlayers,
   setDemoPlayers,
@@ -84,7 +104,9 @@ import {
   mapLiveQueueToEntry,
   pickDefaultQueueSession,
   queuePlayerName,
+  reorderQueueEntries,
   setQueueEntryPaused,
+  skipQueueEntryToBottom,
   type QueueSessionCard,
 } from "@/services/queue";
 
@@ -105,6 +127,70 @@ const STATUS_VARIANT: Record<
 
 const selectClassName =
   "flex h-10 w-full rounded-xl border border-border/70 bg-background/50 px-3 py-2 text-sm shadow-sm backdrop-blur-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/30";
+
+function waiterSort(a: QueueEntry, b: QueueEntry) {
+  const pa = a.position ?? Number.MAX_SAFE_INTEGER;
+  const pb = b.position ?? Number.MAX_SAFE_INTEGER;
+  return pa - pb || a.joined_at.localeCompare(b.joined_at) || a.id.localeCompare(b.id);
+}
+
+function waiterIdsInOrder(entries: QueueEntry[]): string[] {
+  return [...entries]
+    .filter(
+      (q) => (q.status === "waiting" || q.status === "called") && !q.paused
+    )
+    .sort(waiterSort)
+    .map((q) => q.id);
+}
+
+function applyWaiterPositions(
+  entries: QueueEntry[],
+  orderedWaiterIds: string[]
+): QueueEntry[] {
+  const pos = new Map(orderedWaiterIds.map((id, i) => [id, i + 1]));
+  return entries.map((q) =>
+    pos.has(q.id) ? { ...q, position: pos.get(q.id)! } : q
+  );
+}
+
+function SortableWaiterShell({
+  id,
+  children,
+}: {
+  id: string;
+  children: (handle: ReactNode) => ReactNode;
+}) {
+  const {
+    attributes,
+    listeners,
+    setNodeRef,
+    transform,
+    transition,
+    isDragging,
+  } = useSortable({ id });
+  const style: CSSProperties = {
+    transform: CSS.Transform.toString(transform),
+    transition,
+    opacity: isDragging ? 0.7 : 1,
+    zIndex: isDragging ? 20 : undefined,
+  };
+  const handle = (
+    <button
+      type="button"
+      className="flex h-9 w-6 shrink-0 cursor-grab items-center justify-center rounded-md text-muted-foreground hover:bg-muted active:cursor-grabbing"
+      aria-label="Drag to reorder"
+      {...attributes}
+      {...listeners}
+    >
+      <GripVertical className="h-4 w-4" />
+    </button>
+  );
+  return (
+    <div ref={setNodeRef} style={style}>
+      {children(handle)}
+    </div>
+  );
+}
 
 function enrichDemoQueue(entries: QueueEntry[]): QueueEntry[] {
   return entries.map((q, i) => ({
@@ -170,6 +256,7 @@ export default function QueuePage() {
   const [manualTeamA, setManualTeamA] = useState<TeamSlots>(emptyTeamSlots);
   const [manualTeamB, setManualTeamB] = useState<TeamSlots>(emptyTeamSlots);
   const [endingId, setEndingId] = useState<string | null>(null);
+  const [recallingId, setRecallingId] = useState<string | null>(null);
   const [courts, setCourts] = useState<Court[]>([]);
   const [assignedCourtDraft, setAssignedCourtDraft] = useState<string[]>([]);
   const [savingCourts, setSavingCourts] = useState(false);
@@ -177,6 +264,9 @@ export default function QueuePage() {
   const [activeMatches, setActiveMatches] = useState<Match[]>([]);
   const [demoPlayers, setDemoPlayersState] = useState<OpenPlayPlayer[]>(() =>
     getDemoPlayers()
+  );
+  const queueSensors = useSensors(
+    useSensor(PointerSensor, { activationConstraint: { distance: 8 } })
   );
 
   useEffect(
@@ -480,17 +570,16 @@ export default function QueuePage() {
           (q) =>
             (q.status === "waiting" || q.status === "called") && !q.paused
         )
-        .sort((a, b) => b.priority - a.priority || a.position - b.position),
+        .sort(waiterSort),
     [queue]
   );
 
-  // Full session board: waiting + on-court (playing). Matchmaking still uses waitingAll.
+  // Full session board: on-court first, then waiters by saved position.
   const liveBoardAll = useMemo(() => {
     const statusRank = (status: QueueEntry["status"]) => {
-      if (status === "called") return 0;
-      if (status === "waiting") return 1;
-      if (status === "playing") return 2;
-      return 3;
+      if (status === "playing") return 0;
+      if (status === "called" || status === "waiting") return 1;
+      return 2;
     };
     return [...queue]
       .filter(
@@ -502,9 +591,7 @@ export default function QueuePage() {
       )
       .sort(
         (a, b) =>
-          statusRank(a.status) - statusRank(b.status) ||
-          b.priority - a.priority ||
-          a.position - b.position
+          statusRank(a.status) - statusRank(b.status) || waiterSort(a, b)
       );
   }, [queue]);
 
@@ -531,7 +618,7 @@ export default function QueuePage() {
           (q) =>
             (q.status === "waiting" || q.status === "called") && Boolean(q.paused)
         )
-        .sort((a, b) => b.priority - a.priority || a.position - b.position),
+        .sort(waiterSort),
     [queue]
   );
 
@@ -597,13 +684,109 @@ export default function QueuePage() {
       ),
     [activeMatches]
   );
-  const upcomingMatches = useMemo(
+  const scheduledUpcoming = useMemo(
     () =>
-      activeMatches.filter(
-        (m) => !m.court_id || m.status === "scheduled"
-      ),
+      [...activeMatches]
+        .filter((m) => m.status === "scheduled")
+        .sort((a, b) => {
+          const sa = a.started_at;
+          const sb = b.started_at;
+          if (!sa && sb) return -1;
+          if (sa && !sb) return 1;
+          if (sa && sb) {
+            const byStart = sa.localeCompare(sb);
+            if (byStart !== 0) return byStart;
+          }
+          const byCreated = a.created_at.localeCompare(b.created_at);
+          if (byCreated !== 0) return byCreated;
+          return a.id.localeCompare(b.id);
+        }),
     [activeMatches]
   );
+
+  const sessionCourtsOrdered = useMemo(
+    () =>
+      courts
+        .filter((c) => c.is_open_play && sessionCourtIds.has(c.id))
+        .sort((a, b) => a.name.localeCompare(b.name)),
+    [courts, sessionCourtIds]
+  );
+
+  /** Incoming matches per session court: all assigned, then full waitlist pipeline. */
+  const upcomingMatches = useMemo(() => {
+    type UpcomingRow = {
+      key: string;
+      courtLabel: string;
+      team_a_names: string[];
+      team_b_names: string[];
+      match: Match | null;
+      isPreview: boolean;
+    };
+
+    const buckets = new Map<string, UpcomingRow[]>();
+    for (const court of sessionCourtsOrdered) {
+      buckets.set(court.id, []);
+    }
+
+    for (const m of scheduledUpcoming) {
+      if (!m.court_id || !buckets.has(m.court_id)) continue;
+      buckets.get(m.court_id)!.push({
+        key: m.id,
+        courtLabel: m.court?.name ?? "Court",
+        team_a_names: m.team_a_names ?? [],
+        team_b_names: m.team_b_names ?? [],
+        match: m,
+        isPreview: false,
+      });
+    }
+
+    if (sessionCourtsOrdered.length > 0) {
+      const maxPreviews = Math.max(sessionCourtsOrdered.length * 5, 12);
+      const previewBoard = buildOpenPlayPreviewBoard(
+        waiting,
+        matchingStyle,
+        maxPreviews
+      );
+      previewBoard.next_matches.forEach((preview, index) => {
+        const court =
+          sessionCourtsOrdered[index % sessionCourtsOrdered.length];
+        buckets.get(court.id)!.push({
+          key: `preview-${court.id}-${preview.id}-${index}`,
+          courtLabel: court.name,
+          team_a_names: preview.team_a_names,
+          team_b_names: preview.team_b_names,
+          match: null,
+          isPreview: true,
+        });
+      });
+    }
+
+    const rows: UpcomingRow[] = [];
+    for (const court of sessionCourtsOrdered) {
+      const list = buckets.get(court.id) ?? [];
+      list.forEach((row, index) => {
+        rows.push({
+          ...row,
+          courtLabel:
+            list.length > 1 ? `${court.name} · #${index + 1}` : court.name,
+        });
+      });
+    }
+
+    for (const m of scheduledUpcoming) {
+      if (m.court_id && buckets.has(m.court_id)) continue;
+      rows.push({
+        key: m.id,
+        courtLabel: m.court?.name ?? "Waiting for court",
+        team_a_names: m.team_a_names ?? [],
+        team_b_names: m.team_b_names ?? [],
+        match: m,
+        isPreview: false,
+      });
+    }
+
+    return rows;
+  }, [sessionCourtsOrdered, scheduledUpcoming, waiting, matchingStyle]);
 
   const openManualMatch = () => {
     setManualTeamA(emptyTeamSlots());
@@ -645,11 +828,68 @@ export default function QueuePage() {
     }
   };
 
-  const handleSkip = (id: string) => {
-    setQueue((prev) =>
-      prev.map((q) => (q.id === id ? { ...q, status: "skipped" } : q))
-    );
-    toast.error("Player skipped");
+  const persistWaiterOrder = async (orderedIds: string[]) => {
+    if (isDemoMode) return;
+    if (!sessionId) {
+      toast.error("No open play session");
+      return;
+    }
+    try {
+      const { createClient } = await import("@/lib/supabase/client");
+      const supabase = createClient();
+      await reorderQueueEntries(supabase, orderedIds);
+      void broadcastTvOpenPlayUpdate(supabase, {
+        reason: "reorder_queue",
+        branchId: branch?.id,
+      });
+    } catch (err) {
+      const message =
+        err instanceof Error ? err.message : "Failed to save queue order";
+      toast.error(message);
+      await loadLiveQueue(sessionId);
+    }
+  };
+
+  const handleSkip = async (id: string) => {
+    const nextIds = [
+      ...waiterIdsInOrder(queue).filter((entryId) => entryId !== id),
+      id,
+    ];
+    if (!waiterIdsInOrder(queue).includes(id)) return;
+    setQueue((prev) => applyWaiterPositions(prev, nextIds));
+    toast.message("Moved to bottom of queue");
+
+    if (isDemoMode) return;
+    if (!sessionId) {
+      toast.error("No open play session");
+      return;
+    }
+    try {
+      const { createClient } = await import("@/lib/supabase/client");
+      const supabase = createClient();
+      await skipQueueEntryToBottom(supabase, sessionId, id);
+      void broadcastTvOpenPlayUpdate(supabase, {
+        reason: "skip_queue",
+        branchId: branch?.id,
+      });
+    } catch (err) {
+      const message =
+        err instanceof Error ? err.message : "Failed to skip player";
+      toast.error(message);
+      await loadLiveQueue(sessionId);
+    }
+  };
+
+  const handleWaiterDragEnd = (event: DragEndEvent) => {
+    const { active, over } = event;
+    if (!over || active.id === over.id) return;
+    const currentIds = waiterIdsInOrder(queue);
+    const oldIndex = currentIds.indexOf(String(active.id));
+    const newIndex = currentIds.indexOf(String(over.id));
+    if (oldIndex < 0 || newIndex < 0) return;
+    const nextIds = arrayMove(currentIds, oldIndex, newIndex);
+    setQueue((prev) => applyWaiterPositions(prev, nextIds));
+    void persistWaiterOrder(nextIds);
   };
 
   const handleRemove = (id: string) => {
@@ -767,7 +1007,7 @@ export default function QueuePage() {
           court_id: court?.id ?? null,
           tournament_id: null,
           session_id: sessionId,
-          status: court ? "in_progress" : "scheduled",
+          status: "scheduled",
           team_a: nextPreview.team_a.map((p) => p.id),
           team_b: nextPreview.team_b.map((p) => p.id),
           team_a_names: nextPreview.team_a_names,
@@ -812,7 +1052,12 @@ export default function QueuePage() {
     try {
       const { createClient } = await import("@/lib/supabase/client");
       const supabase = createClient();
-      await generateMatch(supabase, sessionId, courtId);
+      await generateMatch(
+        supabase,
+        sessionId,
+        courtId,
+        nextPreview?.queue_ids
+      );
       await loadLiveQueue(sessionId);
       void broadcastTvOpenPlayUpdate(supabase, {
         reason: "generate_match",
@@ -878,7 +1123,7 @@ export default function QueuePage() {
           court_id: court?.id ?? null,
           tournament_id: null,
           session_id: sessionId,
-          status: court ? "in_progress" : "scheduled",
+          status: "scheduled",
           team_a: teamAIds,
           team_b: teamBIds,
           team_a_names: teamANames,
@@ -959,63 +1204,69 @@ export default function QueuePage() {
       const namesA = match.team_a_names ?? [];
       const namesB = match.team_b_names ?? [];
       const finishedNames = [...namesA, ...namesB];
-      // Shuffle relative order so they remix as individuals
-      const order = finishedNames.map((_, i) => i);
-      for (let i = order.length - 1; i > 0; i--) {
-        const j = Math.floor(Math.random() * (i + 1));
-        [order[i], order[j]] = [order[j], order[i]];
-      }
+      const finishedNameSet = new Set(finishedNames);
       const base = Date.now();
-      const returned: QueueEntry[] = order.map((origIndex, i) => {
-        const name = finishedNames[origIndex];
-        const fromTeamA = origIndex < namesA.length;
-        const isWinner =
-          winner &&
-          ((fromTeamA && winner === "a") || (!fromTeamA && winner === "b"));
-        return {
-          id: `requeue-${match.id}-${i}`,
-          branch_id: branch?.id ?? DEMO_BRANCH.id,
-          member_id: null,
-          walk_in_id: `wi-requeue-${match.id}-${i}`,
-          position: queue.length + i + 1,
-          status: "waiting" as const,
-          priority: 0,
-          party_size: 1,
-          joined_at: new Date(base + i * 1000).toISOString(),
-          called_at: null,
-          lane:
-            matchingStyle === "winner_loser"
-              ? isWinner
-                ? "winner"
-                : "loser"
-              : "main",
-          skill_level: "intermediate",
-          gender: i % 2 === 0 ? "male" : "female",
-          member: {
+
+      setActiveMatches((prev) => prev.filter((m) => m.id !== match.id));
+      setQueue((prev) => {
+        const remaining = prev.filter(
+          (q) =>
+            q.status !== "playing" ||
+            !finishedNameSet.has(queuePlayerName(q))
+        );
+        const maxPos = remaining
+          .filter(
+            (q) =>
+              (q.status === "waiting" || q.status === "called") && !q.paused
+          )
+          .reduce((m, q) => Math.max(m, q.position ?? 0), 0);
+        const returned: QueueEntry[] = finishedNames.map((name, i) => {
+          const fromTeamA = i < namesA.length;
+          const isWinner =
+            winner &&
+            ((fromTeamA && winner === "a") || (!fromTeamA && winner === "b"));
+          return {
             id: `requeue-${match.id}-${i}`,
             branch_id: branch?.id ?? DEMO_BRANCH.id,
-            member_code: "WALK-IN",
-            full_name: name,
-            email: null,
-            phone: null,
-            avatar_url: null,
-            date_of_birth: null,
-            gender: i % 2 === 0 ? ("male" as const) : ("female" as const),
-            status: "active" as const,
-            rfid_tag: null,
-            elo_rating: 1000,
-            wallet_balance: 0,
-            notes: null,
-            joined_at: new Date().toISOString(),
-            created_at: new Date().toISOString(),
-            updated_at: new Date().toISOString(),
-          },
-        };
+            member_id: null,
+            walk_in_id: `wi-requeue-${match.id}-${i}`,
+            position: maxPos + i + 1,
+            status: "waiting" as const,
+            priority: 0,
+            party_size: 1,
+            joined_at: new Date(base + i * 1000).toISOString(),
+            called_at: null,
+            lane:
+              matchingStyle === "winner_loser"
+                ? isWinner
+                  ? "winner"
+                  : "loser"
+                : "main",
+            skill_level: "intermediate",
+            gender: i % 2 === 0 ? "male" : "female",
+            member: {
+              id: `requeue-${match.id}-${i}`,
+              branch_id: branch?.id ?? DEMO_BRANCH.id,
+              member_code: "WALK-IN",
+              full_name: name,
+              email: null,
+              phone: null,
+              avatar_url: null,
+              date_of_birth: null,
+              gender: i % 2 === 0 ? ("male" as const) : ("female" as const),
+              status: "active" as const,
+              rfid_tag: null,
+              elo_rating: 1000,
+              wallet_balance: 0,
+              notes: null,
+              joined_at: new Date().toISOString(),
+              created_at: new Date().toISOString(),
+              updated_at: new Date().toISOString(),
+            },
+          };
+        });
+        return [...remaining, ...returned];
       });
-
-      // No auto-seat — staff must Generate This Match or Create Manual Match.
-      setActiveMatches((prev) => prev.filter((m) => m.id !== match.id));
-      setQueue((prev) => [...prev, ...returned]);
       if (freedCourtId) {
         setCourts((prev) =>
           prev.map((c) =>
@@ -1052,6 +1303,10 @@ export default function QueuePage() {
 
       // Drop the finished card immediately so a refresh glitch can't leave it "live".
       setActiveMatches((prev) => prev.filter((m) => m.id !== match.id));
+      void broadcastTvOpenPlayUpdate(supabase, {
+        reason: "end_match",
+        branchId: branch?.id,
+      });
 
       try {
         await loadLiveQueue(sessionId);
@@ -1076,6 +1331,49 @@ export default function QueuePage() {
       toast.error(message);
     } finally {
       setEndingId(null);
+    }
+  };
+
+  const handleRecall = async (match: Match) => {
+    const courtName = (match.court?.name ?? "").trim();
+    if (!courtName) {
+      toast.error("Match has no court to announce");
+      return;
+    }
+    const teamA = match.team_a_names ?? [];
+    const teamB = match.team_b_names ?? [];
+    if (teamA.length === 0 && teamB.length === 0) {
+      toast.error("Match has no players to announce");
+      return;
+    }
+
+    if (isDemoMode) {
+      toast.success(`Recall sent for ${courtName}`);
+      return;
+    }
+
+    setRecallingId(match.id);
+    try {
+      const { createClient } = await import("@/lib/supabase/client");
+      const supabase = createClient();
+      const ok = await broadcastTvRecall(supabase, {
+        matchId: match.id,
+        courtName,
+        teamA,
+        teamB,
+        branchId: branch?.id,
+      });
+      if (!ok) {
+        toast.error("Could not reach TV display. Try again.");
+        return;
+      }
+      toast.success(`Recalling ${courtName} on TV`);
+    } catch (err) {
+      const message =
+        err instanceof Error ? err.message : "Failed to recall match";
+      toast.error(message);
+    } finally {
+      setRecallingId(null);
     }
   };
 
@@ -1578,22 +1876,24 @@ export default function QueuePage() {
                 {liveBoard.length - waiting.length > 0
                   ? ` · ${liveBoard.length - waiting.length} on court`
                   : ""}
+                {waiting.length > 1
+                  ? " · Drag waiters to rearrange"
+                  : ""}
               </p>
-              <AnimatePresence initial={false}>
-                {liveBoard.map((q, i) => {
+              {(() => {
+                const onCourtRows = liveBoard.filter((q) => q.status === "playing");
+                const waiterRows = liveBoard.filter((q) => q.status !== "playing");
+                const renderRow = (
+                  q: QueueEntry,
+                  i: number,
+                  dragHandle?: ReactNode
+                ) => {
                   const onCourt = q.status === "playing";
                   const courtLabel = courtNameByQueueId.get(q.id);
                   return (
-                  <motion.div
-                    key={q.id}
-                    layout
-                    initial={{ opacity: 0, y: -8 }}
-                    animate={{ opacity: 1, y: 0 }}
-                    exit={{ opacity: 0, x: -20 }}
-                    transition={{ duration: 0.25 }}
-                  >
                     <Card className="p-0">
-                      <div className="flex items-center gap-4 p-4">
+                      <div className="flex items-center gap-3 p-4">
+                        {dragHandle ?? <div className="w-6 shrink-0" />}
                         <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-primary/10 text-sm font-bold text-primary">
                           {i + 1}
                         </div>
@@ -1620,7 +1920,6 @@ export default function QueuePage() {
                               : ""}
                             {q.gender ? ` · ${q.gender}` : ""}
                             {courtLabel ? ` · ${courtLabel}` : ""}
-                            {q.priority > 0 ? ` · Priority +${q.priority}` : ""}
                           </p>
                         </div>
                         <Badge variant={STATUS_VARIANT[q.status]}>{q.status}</Badge>
@@ -1629,47 +1928,82 @@ export default function QueuePage() {
                             On court
                           </span>
                         ) : (
-                        <div className="flex gap-1">
-                          <Button
-                            variant="ghost"
-                            size="icon"
-                            title="Move up priority"
-                            onClick={() => handlePriority(q.id)}
-                          >
-                            <ArrowUp className="h-4 w-4" />
-                          </Button>
-                          <Button
-                            variant="ghost"
-                            size="icon"
-                            title="Rest"
-                            onClick={() => void handleRest(q.id)}
-                          >
-                            <Coffee className="h-4 w-4" />
-                          </Button>
-                          <Button
-                            variant="ghost"
-                            size="icon"
-                            title="Skip"
-                            onClick={() => handleSkip(q.id)}
-                          >
-                            <SkipForward className="h-4 w-4" />
-                          </Button>
-                          <Button
-                            variant="ghost"
-                            size="icon"
-                            title="Remove"
-                            onClick={() => handleRemove(q.id)}
-                          >
-                            <Trash2 className="h-4 w-4 text-destructive" />
-                          </Button>
-                        </div>
+                          <div className="flex gap-1">
+                            <Button
+                              variant="ghost"
+                              size="icon"
+                              title="Move up priority"
+                              onClick={() => handlePriority(q.id)}
+                            >
+                              <ArrowUp className="h-4 w-4" />
+                            </Button>
+                            <Button
+                              variant="ghost"
+                              size="icon"
+                              title="Rest"
+                              onClick={() => void handleRest(q.id)}
+                            >
+                              <Coffee className="h-4 w-4" />
+                            </Button>
+                            <Button
+                              variant="ghost"
+                              size="icon"
+                              title="Skip to bottom"
+                              onClick={() => void handleSkip(q.id)}
+                            >
+                              <SkipForward className="h-4 w-4" />
+                            </Button>
+                            <Button
+                              variant="ghost"
+                              size="icon"
+                              title="Remove"
+                              onClick={() => handleRemove(q.id)}
+                            >
+                              <Trash2 className="h-4 w-4 text-destructive" />
+                            </Button>
+                          </div>
                         )}
                       </div>
                     </Card>
-                  </motion.div>
                   );
-                })}
-              </AnimatePresence>
+                };
+                return (
+                  <DndContext
+                    sensors={queueSensors}
+                    collisionDetection={closestCenter}
+                    onDragEnd={handleWaiterDragEnd}
+                  >
+                    <div className="space-y-2">
+                      <AnimatePresence initial={false}>
+                        {onCourtRows.map((q, i) => (
+                          <motion.div
+                            key={q.id}
+                            layout
+                            initial={{ opacity: 0, y: -8 }}
+                            animate={{ opacity: 1, y: 0 }}
+                            exit={{ opacity: 0, x: -20 }}
+                            transition={{ duration: 0.25 }}
+                          >
+                            {renderRow(q, i)}
+                          </motion.div>
+                        ))}
+                      </AnimatePresence>
+                      <SortableContext
+                        items={waiterRows.map((q) => q.id)}
+                        strategy={verticalListSortingStrategy}
+                      >
+                        {waiterRows.map((q, i) => (
+                          <SortableWaiterShell key={q.id} id={q.id}>
+                            {(handle) =>
+                              renderRow(q, onCourtRows.length + i, handle)
+                            }
+                          </SortableWaiterShell>
+                        ))}
+                      </SortableContext>
+                    </div>
+                  </DndContext>
+                );
+              })()}
             </div>
           )}
 
@@ -1883,46 +2217,62 @@ export default function QueuePage() {
                       {(m.team_a_names ?? []).join(" & ") || "Team A"} vs{" "}
                       {(m.team_b_names ?? []).join(" & ") || "Team B"}
                     </p>
-                    {matchingStyle === "winner_loser" ? (
-                      <div className="flex gap-2">
+                    <div className="flex gap-2">
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        className="flex-1"
+                        disabled={recallingId === m.id}
+                        onClick={() => void handleRecall(m)}
+                      >
+                        {recallingId === m.id ? (
+                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                        ) : (
+                          <Megaphone className="h-3.5 w-3.5" />
+                        )}
+                        Recall
+                      </Button>
+                      {matchingStyle === "winner_loser" ? (
+                        <>
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            className="flex-1"
+                            disabled={endingId === m.id}
+                            onClick={() => void handleEndMatch(m, "a")}
+                          >
+                            {endingId === m.id ? (
+                              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                            ) : null}
+                            A wins
+                          </Button>
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            className="flex-1"
+                            disabled={endingId === m.id}
+                            onClick={() => void handleEndMatch(m, "b")}
+                          >
+                            B wins
+                          </Button>
+                        </>
+                      ) : (
                         <Button
                           size="sm"
-                          variant="outline"
                           className="flex-1"
+                          variant="soft"
                           disabled={endingId === m.id}
-                          onClick={() => void handleEndMatch(m, "a")}
+                          onClick={() => void handleEndMatch(m)}
                         >
                           {endingId === m.id ? (
                             <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                          ) : null}
-                          A wins
+                          ) : (
+                            <Flag className="h-3.5 w-3.5" />
+                          )}
+                          End Match
                         </Button>
-                        <Button
-                          size="sm"
-                          variant="outline"
-                          className="flex-1"
-                          disabled={endingId === m.id}
-                          onClick={() => void handleEndMatch(m, "b")}
-                        >
-                          B wins
-                        </Button>
-                      </div>
-                    ) : (
-                      <Button
-                        size="sm"
-                        className="w-full"
-                        variant="soft"
-                        disabled={endingId === m.id}
-                        onClick={() => void handleEndMatch(m)}
-                      >
-                        {endingId === m.id ? (
-                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                        ) : (
-                          <Flag className="h-3.5 w-3.5" />
-                        )}
-                        End Match
-                      </Button>
-                    )}
+                      )}
+                    </div>
                   </div>
                 ))
               )}
@@ -1939,36 +2289,98 @@ export default function QueuePage() {
             <CardContent className="space-y-3">
               {upcomingMatches.length === 0 ? (
                 <p className="text-sm text-muted-foreground">
-                  No upcoming matches waiting for a court.
+                  No upcoming matches.
                 </p>
               ) : (
-                upcomingMatches.map((m) => (
+                upcomingMatches.map((row) => (
                   <div
-                    key={m.id}
+                    key={row.key}
                     className="space-y-2 rounded-2xl border border-border/60 bg-background/50 p-3"
                   >
                     <div className="flex items-center justify-between gap-2">
-                      <p className="text-sm font-semibold">Waiting for court</p>
-                      <Badge variant="secondary">upcoming</Badge>
+                      <p className="text-sm font-semibold">{row.courtLabel}</p>
+                      <Badge variant="secondary">
+                        {row.isPreview ? "next" : "upcoming"}
+                      </Badge>
                     </div>
                     <p className="text-xs text-muted-foreground">
-                      {(m.team_a_names ?? []).join(" & ") || "Team A"} vs{" "}
-                      {(m.team_b_names ?? []).join(" & ") || "Team B"}
+                      {row.team_a_names.join(" & ") || "Team A"} vs{" "}
+                      {row.team_b_names.join(" & ") || "Team B"}
                     </p>
-                    <Button
-                      size="sm"
-                      className="w-full"
-                      variant="outline"
-                      disabled={endingId === m.id}
-                      onClick={() => void handleEndMatch(m)}
-                    >
-                      {endingId === m.id ? (
-                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                      ) : (
-                        <Trash2 className="h-3.5 w-3.5" />
-                      )}
-                      Cancel
-                    </Button>
+                    {row.match && row.match.court_id ? (
+                      <div className="flex gap-2">
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          className="flex-1"
+                          disabled={recallingId === row.match.id}
+                          onClick={() => void handleRecall(row.match!)}
+                        >
+                          {recallingId === row.match.id ? (
+                            <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                          ) : (
+                            <Megaphone className="h-3.5 w-3.5" />
+                          )}
+                          Recall
+                        </Button>
+                        {matchingStyle === "winner_loser" ? (
+                          <>
+                            <Button
+                              size="sm"
+                              variant="outline"
+                              className="flex-1"
+                              disabled={endingId === row.match.id}
+                              onClick={() => void handleEndMatch(row.match!, "a")}
+                            >
+                              A wins
+                            </Button>
+                            <Button
+                              size="sm"
+                              variant="outline"
+                              className="flex-1"
+                              disabled={endingId === row.match.id}
+                              onClick={() => void handleEndMatch(row.match!, "b")}
+                            >
+                              B wins
+                            </Button>
+                          </>
+                        ) : (
+                          <Button
+                            size="sm"
+                            className="flex-1"
+                            variant="soft"
+                            disabled={endingId === row.match.id}
+                            onClick={() => void handleEndMatch(row.match!)}
+                          >
+                            {endingId === row.match.id ? (
+                              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                            ) : (
+                              <Flag className="h-3.5 w-3.5" />
+                            )}
+                            End Match
+                          </Button>
+                        )}
+                      </div>
+                    ) : row.match ? (
+                      <Button
+                        size="sm"
+                        className="w-full"
+                        variant="outline"
+                        disabled={endingId === row.match.id}
+                        onClick={() => void handleEndMatch(row.match!)}
+                      >
+                        {endingId === row.match.id ? (
+                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                        ) : (
+                          <Trash2 className="h-3.5 w-3.5" />
+                        )}
+                        Cancel
+                      </Button>
+                    ) : (
+                      <p className="text-[11px] text-muted-foreground">
+                        Preview — generate to seat this group
+                      </p>
+                    )}
                   </div>
                 ))
               )}
