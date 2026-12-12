@@ -57,10 +57,6 @@ import {
 import { DEMO_QUEUE, DEMO_COURTS, DEMO_BRANCH, DEMO_OPEN_PLAY_SESSIONS } from "@/lib/demo-data";
 import { buildOpenPlayPreviewBoard } from "@/lib/open-play-preview";
 import { parseSkillMatchmakingCursor } from "@/lib/skill-separated-match";
-import {
-  collectManualMatchBlockedIds,
-  substituteManualTeams,
-} from "@/lib/manual-match-substitute";
 import { getInitials } from "@/lib/utils";
 import {
   MATCHING_STYLE_DESCRIPTIONS,
@@ -736,6 +732,27 @@ export default function QueuePage() {
     () => primaryOnCourtMatches(activeMatches),
     [activeMatches]
   );
+
+  const activeCourtQueueIds = useMemo(() => {
+    const ids = new Set<string>();
+    for (const m of liveMatches) {
+      for (const qid of [
+        ...(m.team_a_queue_ids ?? []),
+        ...(m.team_b_queue_ids ?? []),
+      ]) {
+        ids.add(qid);
+      }
+    }
+    return ids;
+  }, [liveMatches]);
+
+  const manualPickerBlockedIds = useMemo(() => {
+    const blocked = new Set(activeCourtQueueIds);
+    for (const id of manualSelectedIds) {
+      blocked.add(id);
+    }
+    return blocked;
+  }, [activeCourtQueueIds, manualSelectedIds]);
   const liveMatchIds = useMemo(
     () => new Set(liveMatches.map((m) => m.id)),
     [liveMatches]
@@ -1258,7 +1275,12 @@ export default function QueuePage() {
       return;
     }
 
-    const courtId = selectedCourtId || null;
+    let courtId = selectedCourtId || null;
+    if (liveMatches.length > 0 && courtId) {
+      toast.message("Court is in use — manual match queued as upcoming");
+      courtId = null;
+    }
+
     const court = courtId
       ? courts.find((c) => c.id === courtId) ?? null
       : null;
@@ -1268,35 +1290,8 @@ export default function QueuePage() {
       return;
     }
 
-  const waitingIdSet = new Set(waitingAll.map((q) => q.id));
-  const earliestUpcoming = scheduledUpcoming[0] ?? null;
-  const blockedIds = collectManualMatchBlockedIds(
-    nextPreview?.queue_ids,
-    earliestUpcoming
-      ? { team_a: earliestUpcoming.team_a, team_b: earliestUpcoming.team_b }
-      : null,
-    waitingIdSet
-  );
-  const substituted = substituteManualTeams({
-    teamA: manualTeamA as [string, string],
-    teamB: manualTeamB as [string, string],
-    waitingAll,
-    matchingStyle,
-    blockedIds,
-  });
-  for (const warning of substituted.warnings) {
-    toast.warning(warning);
-  }
-  if (substituted.swaps.length > 0) {
-    toast.message("Next-in-line players protected", {
-      description: substituted.swaps
-        .map((s) => `${s.fromName} → ${s.toName}`)
-        .join(", "),
-    });
-  }
-
-    const teamAIds = substituted.teamA;
-    const teamBIds = substituted.teamB;
+    const teamAIds = manualTeamA as [string, string];
+    const teamBIds = manualTeamB as [string, string];
     const nameFor = (id: string) => {
       const entry = checkedInQueuePlayers.find((q) => q.id === id);
       return entry ? queuePlayerName(entry) : "Player";
@@ -1372,6 +1367,7 @@ export default function QueuePage() {
       void broadcastTvOpenPlayUpdate(supabase, {
         reason: "manual_match",
         branchId: branch?.id,
+        suppressAnnounce: liveMatches.length > 0 || !courtId,
       });
       setManualOpen(false);
       toast.success(
@@ -2429,7 +2425,12 @@ export default function QueuePage() {
                 </option>
               ))}
             </select>
-            {selectableCourts.length === 0 ? (
+            {liveMatches.length > 0 ? (
+              <p className="text-xs text-muted-foreground">
+                A match is on court — new manual matches go to the upcoming
+                queue (no TV call until you assign a court later).
+              </p>
+            ) : selectableCourts.length === 0 ? (
               <p className="text-xs text-amber-600 dark:text-amber-300">
                 {sessionCourtIds.size === 0
                   ? "No courts assigned — this match will go to upcoming."
@@ -2455,7 +2456,7 @@ export default function QueuePage() {
                     value={value}
                     placeholder={`Player ${index + 1}…`}
                     options={checkedInQueuePlayers}
-                    blockedIds={manualSelectedIds}
+                    blockedIds={manualPickerBlockedIds}
                     onChange={(nextId) => {
                       const next: TeamSlots = [...slots] as TeamSlots;
                       next[index] = nextId;

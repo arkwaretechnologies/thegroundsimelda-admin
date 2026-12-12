@@ -213,7 +213,7 @@ export function SessionPlayersPanel({
     row: OpenPlayRegistrationRow
   ): Promise<void> => {
     if (!matchmakingActive) return;
-    if (row.status !== "registered" || !row.paid) return;
+    if (row.status !== "registered") return;
     if (!canCheckIn(session)) return;
     await checkIn(row);
   };
@@ -393,10 +393,6 @@ export function SessionPlayersPanel({
   };
 
   const checkIn = async (row: OpenPlayRegistrationRow) => {
-    if (!row.paid) {
-      toast.error("Player must pay before check-in");
-      return;
-    }
     if (!canCheckIn(session)) {
       toast.error("Check-in opens 10 minutes before the session starts");
       return;
@@ -599,17 +595,13 @@ export function SessionPlayersPanel({
                               <Button
                                 size="sm"
                                 className="h-8"
-                                disabled={
-                                  busyId === row.id ||
-                                  !row.paid ||
-                                  !canCheckIn(session)
-                                }
+                                disabled={busyId === row.id || !canCheckIn(session)}
                                 title={
-                                  !row.paid
-                                    ? "Player must pay before check-in"
-                                    : !canCheckIn(session)
-                                      ? "Check-in opens 10 minutes before start"
-                                      : undefined
+                                  !canCheckIn(session)
+                                    ? "Check-in opens 10 minutes before start"
+                                    : row.paid
+                                      ? undefined
+                                      : "Collect payment anytime — pay before or after play"
                                 }
                                 onClick={() => void checkIn(row)}
                               >
@@ -631,18 +623,32 @@ export function SessionPlayersPanel({
                               </Button>
                             </>
                           ) : checkedIn && row.queue_id ? (
-                            <Button
-                              size="sm"
-                              variant="outline"
-                              className="h-8"
-                              disabled={busyId === row.id}
-                              onClick={() => void removeFromQueue(row)}
-                            >
+                            <>
+                              {!row.paid ? (
+                                <Button
+                                  size="sm"
+                                  variant="outline"
+                                  className="h-8"
+                                  disabled={busyId === row.id}
+                                  onClick={() => setPayingRow(row)}
+                                >
+                                  <Banknote className="h-3.5 w-3.5" />
+                                  Pay
+                                </Button>
+                              ) : null}
+                              <Button
+                                size="sm"
+                                variant="outline"
+                                className="h-8"
+                                disabled={busyId === row.id}
+                                onClick={() => void removeFromQueue(row)}
+                              >
                               {busyId === row.id ? (
                                 <Loader2 className="h-3.5 w-3.5 animate-spin" />
                               ) : null}
                               Remove from queue
                             </Button>
+                            </>
                           ) : (
                             <span className="text-xs text-muted-foreground">
                               —

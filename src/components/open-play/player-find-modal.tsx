@@ -287,7 +287,7 @@ export function PlayerFindModal({
             fees.default_open_play_fee_cents ||
             0;
         }
-        if (feeCents > 0) {
+        if (feeCents > 0 && !payment) {
           setQueueFeeCents(feeCents);
           setPendingQueuePlayer(player);
           setPendingLane(lane);
@@ -606,6 +606,19 @@ export function PlayerFindModal({
         feeCents={queueFeeCents}
         confirming={confirmingQueuePay}
         onConfirm={onQueuePaymentConfirm}
+        onPayLater={async () => {
+          if (!pendingQueuePlayer) return;
+          setConfirmingQueuePay(true);
+          try {
+            await onAddPlayerToQueue(pendingQueuePlayer, pendingLane);
+            setPendingQueuePlayer(null);
+            handleOpenChange(false);
+          } catch {
+            // Parent shows errors.
+          } finally {
+            setConfirmingQueuePay(false);
+          }
+        }}
       />
     </>
   );

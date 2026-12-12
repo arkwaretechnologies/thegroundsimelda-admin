@@ -229,7 +229,9 @@ export async function listTvLobbyQueueBoard(
     (payload.next_matches as Array<Record<string, unknown>> | null) ?? []
   )
     .map(mapTvNextMatch)
-    .filter((m) => m.source === "assigned" && Boolean(m.court_name?.trim()));
+    .filter(
+      (m) => m.source === "assigned" && Boolean(m.court_name?.trim())
+    );
 
   const upcomingMatches = (
     (payload.upcoming_matches as Array<Record<string, unknown>> | null) ?? []
@@ -254,7 +256,23 @@ export async function listTvLobbyQueueBoard(
     elo: Number(row.elo ?? 1000),
   }));
 
-  const previewBoard = buildTvLobbyPreview(pool, matchingStyle);
+  const seatedMatchIds = [
+    ...nextMatches.map((m) => m.id),
+    ...upcomingMatches.map((m) => m.id),
+  ];
+  const onCourtQueueIds = new Set<string>();
+  if (seatedMatchIds.length > 0) {
+    const { data: slotRows } = await client
+      .from("open_play_match_players")
+      .select("queue_id")
+      .in("match_id", seatedMatchIds);
+    for (const row of slotRows ?? []) {
+      if (row.queue_id) onCourtQueueIds.add(row.queue_id);
+    }
+  }
+
+  const poolForPreview = pool.filter((row) => !onCourtQueueIds.has(row.id));
+  const previewBoard = buildTvLobbyPreview(poolForPreview, matchingStyle);
   // Show every assigned upcoming match; waitlist previews only fill after them.
   const waitlistPreviews: TvNextMatch[] = previewBoard.next_matches.map(
     (m) => ({

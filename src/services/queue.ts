@@ -480,8 +480,10 @@ export async function listOpenPlayMatches(
       session:open_play_sessions!inner(id, branch_id, status),
       players:open_play_match_players(
         team,
+        queue_id,
         profile_id,
         walk_in_id,
+        queue:open_play_queue(position, joined_at),
         profile:profiles!open_play_match_players_profile_id_fkey(id, full_name),
         walk_in:players!open_play_match_players_walk_in_id_fkey(id, full_name)
       )
@@ -506,16 +508,28 @@ export async function listOpenPlayMatches(
 
 type MatchPlayerJoin = {
   team: "a" | "b";
+  queue_id: string | null;
   profile_id: string | null;
   walk_in_id: string | null;
+  queue?: { position: number | null; joined_at: string | null } | null;
   profile?: { id: string; full_name: string | null } | null;
   walk_in?: { id: string; full_name: string } | null;
 };
 
+function sortMatchPlayers(players: MatchPlayerJoin[]) {
+  return [...players].sort(
+    (a, b) =>
+      (a.queue?.position ?? Number.MAX_SAFE_INTEGER) -
+        (b.queue?.position ?? Number.MAX_SAFE_INTEGER) ||
+      (a.queue?.joined_at ?? "").localeCompare(b.queue?.joined_at ?? "") ||
+      (a.queue_id ?? "").localeCompare(b.queue_id ?? "")
+  );
+}
+
 function mapOpenPlayMatchRow(row: Record<string, unknown>): Match {
   const players = (row.players as MatchPlayerJoin[] | null) ?? [];
-  const teamA = players.filter((p) => p.team === "a");
-  const teamB = players.filter((p) => p.team === "b");
+  const teamA = sortMatchPlayers(players.filter((p) => p.team === "a"));
+  const teamB = sortMatchPlayers(players.filter((p) => p.team === "b"));
   const courtRow = row.court as CourtRow | null | undefined;
   const session = row.session as { id: string; branch_id: string } | null;
 
@@ -541,6 +555,12 @@ function mapOpenPlayMatchRow(row: Record<string, unknown>): Match {
     status,
     team_a: teamA.map(playerId).filter(Boolean),
     team_b: teamB.map(playerId).filter(Boolean),
+    team_a_queue_ids: teamA
+      .map((p) => p.queue_id)
+      .filter((id): id is string => Boolean(id)),
+    team_b_queue_ids: teamB
+      .map((p) => p.queue_id)
+      .filter((id): id is string => Boolean(id)),
     team_a_names: teamA.map(playerName),
     team_b_names: teamB.map(playerName),
     score_a: (row.score_a as number) ?? 0,

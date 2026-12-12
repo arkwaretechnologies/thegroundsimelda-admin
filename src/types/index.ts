@@ -219,6 +219,8 @@ export interface Match {
   status: MatchStatus;
   team_a: UUID[];
   team_b: UUID[];
+  team_a_queue_ids?: UUID[];
+  team_b_queue_ids?: UUID[];
   team_a_names?: string[];
   team_b_names?: string[];
   score_a: number;

@@ -43,6 +43,8 @@ export function OpenPlayPaymentDialog({
   confirming = false,
   confirmLabel = "Confirm payment",
   onConfirm,
+  onPayLater,
+  payLaterLabel = "Pay later",
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
@@ -51,6 +53,8 @@ export function OpenPlayPaymentDialog({
   confirming?: boolean;
   confirmLabel?: string;
   onConfirm: (result: OpenPlayPaymentResult) => void | Promise<void>;
+  onPayLater?: () => void | Promise<void>;
+  payLaterLabel?: string;
 }) {
   const [method, setMethod] = useState<OpenPlayPaymentMethod>("cash");
   const [amountGivenPesos, setAmountGivenPesos] = useState("");
@@ -165,7 +169,7 @@ export function OpenPlayPaymentDialog({
           )}
         </div>
 
-        <DialogFooter>
+        <DialogFooter className="gap-2 sm:justify-end">
           <Button
             variant="outline"
             onClick={() => onOpenChange(false)}
@@ -173,6 +177,15 @@ export function OpenPlayPaymentDialog({
           >
             Cancel
           </Button>
+          {onPayLater ? (
+            <Button
+              variant="secondary"
+              onClick={() => void onPayLater()}
+              disabled={confirming}
+            >
+              {payLaterLabel}
+            </Button>
+          ) : null}
           <Button onClick={() => void handleConfirm()} disabled={!canConfirm || confirming}>
             {confirming && <Loader2 className="h-4 w-4 animate-spin" />}
             {confirmLabel}

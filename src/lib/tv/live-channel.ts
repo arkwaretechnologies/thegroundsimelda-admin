@@ -14,6 +14,8 @@ export type TvOpenPlayUpdateReason =
 export type TvOpenPlayUpdatePayload = {
   reason: TvOpenPlayUpdateReason;
   branchId?: string | null;
+  /** When true, TV refreshes only (no auto voice for this update). */
+  suppressAnnounce?: boolean;
 };
 
 export type TvRecallPayload = {

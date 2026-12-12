@@ -21,6 +21,7 @@ import {
   TV_LIVE_CHANNEL,
   TV_LIVE_EVENT,
   TV_RECALL_EVENT,
+  type TvOpenPlayUpdatePayload,
   type TvRecallPayload,
 } from "@/lib/tv/live-channel";
 import { TtsControls } from "@/components/open-play/tts-controls";
@@ -64,6 +65,10 @@ const COURT_STATUS_STYLE: Record<CourtStatus, string> = {
 };
 
 type ViewMode = "queue" | "court_status";
+
+function isActiveTvMatch(status: string | undefined): boolean {
+  return status === "active";
+}
 
 function emptyQueueBoard(): TvLobbyQueueBoard {
   return {
@@ -109,6 +114,7 @@ export default function TvDisplayFullscreenPage() {
   const boardReady = useRef(false);
   const recallingRef = useRef(false);
   const voiceReadyRef = useRef(false);
+  const suppressAnnounceUntilRef = useRef(0);
   const runRecallAnnouncementRef = useRef<
     | ((match: {
         id: string;
@@ -332,7 +338,11 @@ export default function TvDisplayFullscreenPage() {
           .channel(TV_LIVE_CHANNEL, {
             config: { broadcast: { ack: true } },
           })
-          .on("broadcast", { event: TV_LIVE_EVENT }, () => {
+          .on("broadcast", { event: TV_LIVE_EVENT }, ({ payload }) => {
+            const data = (payload ?? {}) as Partial<TvOpenPlayUpdatePayload>;
+            if (data.suppressAnnounce === true) {
+              suppressAnnounceUntilRef.current = Date.now() + 3000;
+            }
             scheduleRefresh();
           })
           .on("broadcast", { event: TV_RECALL_EVENT }, ({ payload }) => {
@@ -426,11 +436,13 @@ export default function TvDisplayFullscreenPage() {
   // Wait until AI voice agent boot finishes, then announce current + future matches.
   useEffect(() => {
     if (!voiceReady) return;
+    if (Date.now() < suppressAnnounceUntilRef.current) return;
 
     const withCourt = queueBoard.next_matches
       .slice(0, 1)
       .filter(
         (m) =>
+          isActiveTvMatch(m.status) &&
           Boolean(m.court_name?.trim()) &&
           (m.team_a.length > 0 || m.team_b.length > 0)
       );
@@ -473,13 +485,14 @@ export default function TvDisplayFullscreenPage() {
   // Announce newly assigned/active court matches (court board path)
   useEffect(() => {
     if (!voiceReady) return;
+    if (Date.now() < suppressAnnounceUntilRef.current) return;
 
     const withPlayers = board.filter(
       (c) =>
         c.match_id &&
         Boolean(c.court_name?.trim()) &&
         (c.team_a.length > 0 || c.team_b.length > 0) &&
-        (c.match_status === "assigned" || c.match_status === "active")
+        c.match_status === "active"
     );
 
     const nextIds = new Set(
@@ -574,10 +587,7 @@ export default function TvDisplayFullscreenPage() {
     }
 
     for (const row of board) {
-      if (
-        !row.match_id ||
-        (row.match_status !== "assigned" && row.match_status !== "active")
-      ) {
+      if (!row.match_id || row.match_status !== "active") {
         continue;
       }
       if (row.team_a.length === 0 && row.team_b.length === 0) continue;
