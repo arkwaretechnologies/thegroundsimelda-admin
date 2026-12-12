@@ -13,10 +13,9 @@ import {
 } from "@/services/courts";
 import {
   enqueueMatchAnnouncements,
-  hasCachedPiperVoice,
-  preloadPiperVoice,
-  setTtsEnabled,
   speakMatchAnnouncement,
+  startPiperBackgroundBoot,
+  subscribePiperBoot,
 } from "@/lib/tts/piper";
 import {
   TV_LIVE_CHANNEL,
@@ -29,7 +28,7 @@ import {
   FocusedMatchCall,
   type FocusedMatchCallData,
 } from "@/components/tv/focused-match-call";
-import { AiVoiceAgentLoader } from "@/components/tv/ai-voice-agent-loader";
+import { VoiceAgentDownloadIndicator } from "@/components/tv/voice-agent-download-indicator";
 import { cn } from "@/lib/utils";
 import { APP_NAME, type CourtStatus } from "@/lib/constants";
 import { BrandMark } from "@/components/shared/brand-mark";
@@ -40,8 +39,6 @@ const UUID_RE =
 
 /** Keep called matches visible in Now Calling after announcement. */
 const NOW_CALLING_HOLD_MS = 3 * 60 * 1000;
-/** Minimum time to show the voice boot overlay so the progress anim reads clearly. */
-const VOICE_BOOT_MIN_MS = 1600;
 /** Lobby kiosk fallback when Realtime broadcast is missed. */
 const TV_BOARD_POLL_MS = 5000;
 const TV_BOARD_DEBOUNCE_MS = 250;
@@ -107,11 +104,6 @@ export default function TvDisplayFullscreenPage() {
   );
   const [calledHold, setCalledHold] = useState<NowCallingCard[]>([]);
   const [voiceReady, setVoiceReady] = useState(false);
-  const [voiceBootProgress, setVoiceBootProgress] = useState(0);
-  const [voiceBootStatus, setVoiceBootStatus] = useState<"loading" | "error">(
-    "loading"
-  );
-  const [voiceFromCache, setVoiceFromCache] = useState(false);
   const announcedMatchIds = useRef<Set<string>>(new Set());
   const nextMatchesReady = useRef(false);
   const boardReady = useRef(false);
@@ -208,78 +200,17 @@ export default function TvDisplayFullscreenPage() {
     runRecallAnnouncementRef.current = runRecallAnnouncement;
   }, [runRecallAnnouncement]);
 
-  // Boot AI voice agent before any match callouts
   useEffect(() => {
-    let cancelled = false;
-    let raf = 0;
-    const started = performance.now();
+    void startPiperBackgroundBoot({ enableTtsOnSuccess: true });
+  }, []);
 
-    const tickProgress = (target: number) => {
-      cancelAnimationFrame(raf);
-      const step = () => {
-        if (cancelled) return;
-        setVoiceBootProgress((prev) => {
-          if (prev >= target) return prev;
-          const next = Math.min(target, prev + Math.max(0.8, (target - prev) * 0.12));
-          if (next < target) raf = requestAnimationFrame(step);
-          return next;
-        });
-      };
-      raf = requestAnimationFrame(step);
-    };
-
-    tickProgress(12);
-
-    void (async () => {
-      try {
-        const cached = await hasCachedPiperVoice();
-        if (cancelled) return;
-        setVoiceFromCache(cached);
-
-        if (cached) {
-          tickProgress(70);
-          await preloadPiperVoice();
-          if (cancelled) return;
-          setVoiceBootProgress(100);
-          setTtsEnabled(true);
-          await new Promise((r) => setTimeout(r, 180));
-          if (!cancelled) setVoiceReady(true);
-          return;
-        }
-
-        tickProgress(20);
-        await preloadPiperVoice({
-          onProgress: (frac) => {
-            if (cancelled) return;
-            setVoiceBootProgress(20 + frac * 70);
-          },
-        });
-        if (cancelled) return;
-        tickProgress(92);
-        const elapsed = performance.now() - started;
-        const wait = Math.max(0, VOICE_BOOT_MIN_MS - elapsed);
-        if (wait > 0) await new Promise((r) => setTimeout(r, wait));
-        if (cancelled) return;
-        setVoiceBootProgress(100);
-        setTtsEnabled(true);
-        await new Promise((r) => setTimeout(r, 280));
-        if (cancelled) return;
+  useEffect(() => {
+    const unsub = subscribePiperBoot((s) => {
+      if (s.phase === "ready" || s.phase === "error") {
         setVoiceReady(true);
-      } catch (err) {
-        console.error(err);
-        if (cancelled) return;
-        setVoiceBootStatus("error");
-        setVoiceBootProgress(100);
-        setTtsEnabled(true);
-        await new Promise((r) => setTimeout(r, 600));
-        if (!cancelled) setVoiceReady(true);
       }
-    })();
-
-    return () => {
-      cancelled = true;
-      cancelAnimationFrame(raf);
-    };
+    });
+    return unsub;
   }, []);
 
   const resolveBranchId = useCallback(
@@ -497,7 +428,7 @@ export default function TvDisplayFullscreenPage() {
     if (!voiceReady) return;
 
     const withCourt = queueBoard.next_matches
-      .slice(0, 3)
+      .slice(0, 1)
       .filter(
         (m) =>
           Boolean(m.court_name?.trim()) &&
@@ -551,22 +482,31 @@ export default function TvDisplayFullscreenPage() {
         (c.match_status === "assigned" || c.match_status === "active")
     );
 
+    const nextIds = new Set(
+      queueBoard.next_matches.slice(0, 1).map((m) => m.id)
+    );
     const pending = boardReady.current
       ? withPlayers.filter(
-          (row) => row.match_id && !announcedMatchIds.current.has(row.match_id)
+          (row) =>
+            row.match_id &&
+            !announcedMatchIds.current.has(row.match_id) &&
+            !nextIds.has(row.match_id)
         )
-      : withPlayers;
+      : withPlayers.filter(
+          (row) => row.match_id && !nextIds.has(row.match_id)
+        );
 
     boardReady.current = true;
 
     if (pending.length === 0) return;
 
-    for (const row of pending) {
+    const toAnnounce = pending.slice(0, 1);
+    for (const row of toAnnounce) {
       if (row.match_id) announcedMatchIds.current.add(row.match_id);
     }
 
     void enqueueMatchAnnouncements(
-      pending.map((row) => ({
+      toAnnounce.map((row) => ({
         id: row.match_id as string,
         courtName: row.court_name,
         teamA: row.team_a,
@@ -587,7 +527,7 @@ export default function TvDisplayFullscreenPage() {
         onQueueDone: () => setFocusedCall(null),
       }
     );
-  }, [board, pinNowCalling, voiceReady]);
+  }, [board, pinNowCalling, voiceReady, queueBoard.next_matches]);
 
   // Drop expired Now Calling holds (clock tick drives re-render via `now`)
   useEffect(() => {
@@ -598,9 +538,14 @@ export default function TvDisplayFullscreenPage() {
     });
   }, [now]);
 
-  const nextMatches = queueBoard.next_matches.slice(0, 3);
-  // Assigned upcoming is uncapped; waitlist previews may trail after them.
-  const previewMatches = queueBoard.preview_matches;
+  const nextMatches = queueBoard.next_matches.slice(0, 1);
+  const nowCallingIds = useMemo(
+    () => new Set(nextMatches.map((m) => m.id)),
+    [nextMatches]
+  );
+  const previewMatches = queueBoard.preview_matches.filter(
+    (m) => !nowCallingIds.has(m.id)
+  );
 
   const nowCalling = useMemo(() => {
     const byCourt = new Map<string, NowCallingCard>();
@@ -665,13 +610,6 @@ export default function TvDisplayFullscreenPage() {
 
   return (
     <div className="relative min-h-screen overflow-hidden bg-[#040b07] text-white">
-      {!voiceReady ? (
-        <AiVoiceAgentLoader
-          progress={voiceBootProgress}
-          status={voiceBootStatus}
-          fromCache={voiceFromCache}
-        />
-      ) : null}
       <FocusedMatchCall match={focusedCall} />
       <div className="pointer-events-none absolute -left-32 top-[-10%] h-[520px] w-[520px] rounded-full bg-emerald-500/25 blur-[140px]" />
       <div className="pointer-events-none absolute -right-24 bottom-[-15%] h-[480px] w-[480px] rounded-full bg-emerald-400/15 blur-[140px]" />
@@ -693,6 +631,7 @@ export default function TvDisplayFullscreenPage() {
           </div>
 
           <div className="flex flex-col items-end gap-3">
+            <VoiceAgentDownloadIndicator />
             <TtsControls variant="tv" showEnable className="justify-end" />
             <div className="flex items-center gap-6">
             <div

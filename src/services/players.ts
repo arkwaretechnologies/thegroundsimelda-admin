@@ -139,16 +139,21 @@ export async function addPlayerToQueue(
   client: Client,
   sessionId: string,
   playerId: string,
-  payment?: {
-    paymentMethod: Database["public"]["Enums"]["walk_in_payment_method"];
-    amountTenderedCents?: number | null;
+  options?: {
+    lane?: string;
+    payment?: {
+      paymentMethod: Database["public"]["Enums"]["walk_in_payment_method"];
+      amountTenderedCents?: number | null;
+    };
   }
 ) {
   const { data, error } = await client.rpc("register_player_open_play", {
     p_session_id: sessionId,
     p_player_id: playerId,
-    p_payment_method: payment?.paymentMethod,
-    p_amount_tendered_cents: payment?.amountTenderedCents ?? undefined,
+    p_lane: options?.lane ?? undefined,
+    p_payment_method: options?.payment?.paymentMethod,
+    p_amount_tendered_cents:
+      options?.payment?.amountTenderedCents ?? undefined,
   });
   if (error) throw new Error(error.message);
   return data;

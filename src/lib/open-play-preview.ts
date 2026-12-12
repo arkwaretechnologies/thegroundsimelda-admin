@@ -3,6 +3,11 @@ import {
   SKILL_LEVELS,
   type MatchingStyle,
 } from "@/lib/constants";
+import {
+  type SkillMatchmakingCursor,
+  pairSkillAwareTeams,
+  pickSkillSeparatedFoursome,
+} from "@/lib/skill-separated-match";
 import type { QueueEntry } from "@/types";
 
 export type PreviewMatch = {
@@ -99,14 +104,29 @@ function toPreviewMatch(
 export function buildOpenPlayPreviewBoard(
   waitingOrdered: QueueEntry[],
   style: MatchingStyle,
-  limit = 3
+  limit = 3,
+  skillCursor: SkillMatchmakingCursor = {}
 ): PreviewBoard {
   let remaining = [...waitingOrdered];
   const next_matches: PreviewMatch[] = [];
+  let cursor = skillCursor;
 
   while (next_matches.length < limit) {
-    const group = takeNextGroup(remaining, style);
-    if (!group) break;
+    let group: QueueEntry[] | null = null;
+
+    if (style === "skill_separated") {
+      const pick = pickSkillSeparatedFoursome(remaining, cursor);
+      if (!pick) break;
+      cursor = pick.nextCursor;
+      const byId = new Map(remaining.map((q) => [q.id, q]));
+      group = pick.ids
+        .map((id) => byId.get(id))
+        .filter((q): q is QueueEntry => Boolean(q));
+      if (group.length !== 4) break;
+    } else {
+      group = takeNextGroup(remaining, style);
+      if (!group) break;
+    }
 
     const paired =
       style === "mixed_doubles"
@@ -114,7 +134,9 @@ export function buildOpenPlayPreviewBoard(
             group.filter((q) => q.gender === "male"),
             group.filter((q) => q.gender === "female")
           )
-        : pairBalancedTeams(group);
+        : style === "skill_separated"
+          ? pairSkillAwareTeams(group)
+          : pairBalancedTeams(group);
 
     if (!paired) break;
 
@@ -179,7 +201,10 @@ export function waitingPoolForTvPreview(
     }
     return waitingAll.filter((q) => (q.lane ?? "main") === "main");
   }
-  if (style === "skill_separated" || style === "skill_courts") {
+  if (style === "skill_separated") {
+    return waitingAll;
+  }
+  if (style === "skill_courts") {
     for (const skill of SKILL_LEVELS) {
       const group = waitingAll.filter(
         (q) => (q.skill_level ?? "intermediate") === skill

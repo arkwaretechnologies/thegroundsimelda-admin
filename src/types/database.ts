@@ -1145,6 +1145,7 @@ export type Database = {
           created_by: string | null
           ends_at: string
           id: string
+          matchmaking_active: boolean
           matching_style: Database["public"]["Enums"]["open_play_matching_style"]
           max_players: number
           started_at: string | null
@@ -1160,6 +1161,7 @@ export type Database = {
           created_by?: string | null
           ends_at: string
           id?: string
+          matchmaking_active?: boolean
           matching_style?: Database["public"]["Enums"]["open_play_matching_style"]
           max_players?: number
           started_at?: string | null
@@ -1175,6 +1177,7 @@ export type Database = {
           created_by?: string | null
           ends_at?: string
           id?: string
+          matchmaking_active?: boolean
           matching_style?: Database["public"]["Enums"]["open_play_matching_style"]
           max_players?: number
           started_at?: string | null
@@ -3197,6 +3200,10 @@ export type Database = {
           isSetofReturn: false
         }
       }
+      remove_open_play_registration_from_queue: {
+        Args: { p_registration_id: string }
+        Returns: Database["public"]["Tables"]["open_play_registrations"]["Row"]
+      }
       staff_close_court_day: {
         Args: {
           p_court_id: string
@@ -3265,6 +3272,7 @@ export type Database = {
       register_player_open_play: {
         Args: {
           p_amount_tendered_cents?: number
+          p_lane?: string
           p_payment_method?: Database["public"]["Enums"]["walk_in_payment_method"]
           p_player_id: string
           p_session_id: string
@@ -3543,6 +3551,14 @@ export type Database = {
       tournament_seed_positions: {
         Args: { bracket_size: number }
         Returns: number[]
+      }
+      start_open_play_matchmaking: {
+        Args: { p_session_id: string }
+        Returns: number
+      }
+      start_open_play_match: {
+        Args: { p_match_id: string }
+        Returns: Database["public"]["Tables"]["open_play_matches"]["Row"]
       }
       try_matchmake: { Args: { p_session_id: string }; Returns: number }
       tv_court_match_board: {

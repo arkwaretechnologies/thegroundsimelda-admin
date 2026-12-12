@@ -27,14 +27,10 @@ import {
   ListOrdered,
   Info,
   Swords,
-  Shuffle,
-  UserPlus,
   Loader2,
   Flag,
   MapPin,
   Hand,
-  CalendarClock,
-  Users,
   Coffee,
   RotateCcw,
   GripVertical,
@@ -60,11 +56,14 @@ import {
 } from "@/components/ui/dialog";
 import { DEMO_QUEUE, DEMO_COURTS, DEMO_BRANCH, DEMO_OPEN_PLAY_SESSIONS } from "@/lib/demo-data";
 import { buildOpenPlayPreviewBoard } from "@/lib/open-play-preview";
-import { formatDateTime, getInitials } from "@/lib/utils";
+import { parseSkillMatchmakingCursor } from "@/lib/skill-separated-match";
 import {
-  MATCHING_STYLES,
+  collectManualMatchBlockedIds,
+  substituteManualTeams,
+} from "@/lib/manual-match-substitute";
+import { getInitials } from "@/lib/utils";
+import {
   MATCHING_STYLE_DESCRIPTIONS,
-  MATCHING_STYLE_LABELS,
   SKILL_LEVELS,
   SKILL_LEVEL_LABELS,
   type MatchingStyle,
@@ -74,25 +73,17 @@ import {
 import { useAuthStore } from "@/store";
 import type { Court, Match, OpenPlayPlayer, QueueEntry } from "@/types";
 import { BranchSelect } from "@/components/shared/branch-select";
-import { PlayerManager } from "@/components/open-play/player-manager";
+import { OpenPlaySessionSetup } from "@/components/queue/open-play-session-setup";
 import { SessionPlayersPanel } from "@/components/open-play/session-players-panel";
-import {
-  OpenPlayPaymentDialog,
-  type OpenPlayPaymentResult,
-} from "@/components/open-play/open-play-payment-dialog";
+import { ManualMatchPlayerSelect } from "@/components/open-play/manual-match-player-select";
+import type { OpenPlayPaymentResult } from "@/components/open-play/open-play-payment-dialog";
 import { listCourts } from "@/services/courts";
 import { addPlayerToQueue } from "@/services/players";
-import { getBranchFeeDefaults } from "@/services/branch-services";
 import { setSessionCourts } from "@/services/sessions";
 import {
   broadcastTvOpenPlayUpdate,
   broadcastTvRecall,
 } from "@/lib/tv/live-channel";
-import {
-  getDemoPlayers,
-  setDemoPlayers,
-  subscribeDemoPlayers,
-} from "@/lib/demo-players";
 import {
   completeMatch,
   completeMatchWithResult,
@@ -103,6 +94,8 @@ import {
   listSelectableOpenPlaySessions,
   mapLiveQueueToEntry,
   pickDefaultQueueSession,
+  startOpenPlayMatchmaking,
+  tryOpenPlayMatchmaking,
   queuePlayerName,
   reorderQueueEntries,
   setQueueEntryPaused,
@@ -216,7 +209,7 @@ function lanesForStyle(style: MatchingStyle): { key: string; label: string }[] {
       { key: "loser", label: "Losers" },
     ];
   }
-  if (style === "skill_separated" || style === "skill_courts") {
+  if (style === "skill_courts") {
     return SKILL_LEVELS.map((s) => ({
       key: s,
       label: SKILL_LEVEL_LABELS[s],
@@ -235,6 +228,33 @@ function defaultLaneForStyle(
   return "main";
 }
 
+function defaultActiveLaneForStyle(style: MatchingStyle): string {
+  return lanesForStyle(style)[0]?.key ?? "main";
+}
+
+/** One on-court match per physical court (active beats assigned; oldest first). */
+function primaryOnCourtMatches(matches: Match[]): Match[] {
+  const candidates = matches.filter(
+    (m) =>
+      Boolean(m.court_id) &&
+      (m.status === "in_progress" || m.status === "scheduled")
+  );
+  const byCourt = new Map<string, Match>();
+  const rank = (m: Match) => (m.status === "in_progress" ? 0 : 1);
+  const sorted = [...candidates].sort(
+    (a, b) =>
+      rank(a) - rank(b) ||
+      (a.started_at ?? "").localeCompare(b.started_at ?? "") ||
+      a.id.localeCompare(b.id)
+  );
+  for (const m of sorted) {
+    const courtId = m.court_id;
+    if (!courtId) continue;
+    if (!byCourt.has(courtId)) byCourt.set(courtId, m);
+  }
+  return Array.from(byCourt.values());
+}
+
 export default function QueuePage() {
   const { isDemoMode, branch } = useAuthStore();
   const [queue, setQueue] = useState<QueueEntry[]>([]);
@@ -246,11 +266,9 @@ export default function QueuePage() {
   const [queueSessions, setQueueSessions] = useState<QueueSessionCard[]>([]);
   const [loadingQueue, setLoadingQueue] = useState(true);
   const [adding, setAdding] = useState(false);
-  const [pendingQueuePlayer, setPendingQueuePlayer] =
-    useState<OpenPlayPlayer | null>(null);
-  const [queueFeeCents, setQueueFeeCents] = useState(15000);
-  const [confirmingQueuePay, setConfirmingQueuePay] = useState(false);
   const [generating, setGenerating] = useState(false);
+  const [matchmakingBusy, setMatchmakingBusy] = useState(false);
+  const [demoMatchmakingActive, setDemoMatchmakingActive] = useState(false);
   const [creatingManual, setCreatingManual] = useState(false);
   const [manualOpen, setManualOpen] = useState(false);
   const [manualTeamA, setManualTeamA] = useState<TeamSlots>(emptyTeamSlots);
@@ -262,23 +280,30 @@ export default function QueuePage() {
   const [savingCourts, setSavingCourts] = useState(false);
   const [selectedCourtId, setSelectedCourtId] = useState("");
   const [activeMatches, setActiveMatches] = useState<Match[]>([]);
-  const [demoPlayers, setDemoPlayersState] = useState<OpenPlayPlayer[]>(() =>
-    getDemoPlayers()
-  );
   const queueSensors = useSensors(
     useSensor(PointerSensor, { activationConstraint: { distance: 8 } })
   );
 
-  useEffect(
-    () => subscribeDemoPlayers(() => setDemoPlayersState(getDemoPlayers())),
-    []
-  );
-
   const lanes = useMemo(() => lanesForStyle(matchingStyle), [matchingStyle]);
+
+  useEffect(() => {
+    const keys = lanes.map((l) => l.key);
+    if (!keys.includes(activeLane)) {
+      setActiveLane(keys[0] ?? "main");
+    }
+  }, [lanes, activeLane]);
 
   const selectedSession = useMemo(
     () => queueSessions.find((s) => s.id === sessionId) ?? null,
     [queueSessions, sessionId]
+  );
+
+  const matchmakingActive = useMemo(
+    () =>
+      isDemoMode
+        ? demoMatchmakingActive
+        : Boolean(selectedSession?.matchmaking_active),
+    [isDemoMode, demoMatchmakingActive, selectedSession?.matchmaking_active]
   );
 
   const sessionCourtIds = useMemo(() => {
@@ -368,6 +393,7 @@ export default function QueuePage() {
     setSessionId(activeId);
     if (preferred?.matching_style) {
       setMatchingStyle(preferred.matching_style);
+      setActiveLane(defaultActiveLaneForStyle(preferred.matching_style));
     }
 
     const assigned = new Set(
@@ -394,6 +420,7 @@ export default function QueuePage() {
     setSessionId(nextId);
     if (next.matching_style) {
       setMatchingStyle(next.matching_style);
+      setActiveLane(defaultActiveLaneForStyle(next.matching_style));
     }
     const assigned = new Set(
       (next.session_courts ?? [])
@@ -520,6 +547,7 @@ export default function QueuePage() {
           setSessionId(preferred?.id ?? null);
           if (preferred?.matching_style) {
             setMatchingStyle(preferred.matching_style);
+            setActiveLane(defaultActiveLaneForStyle(preferred.matching_style));
           }
           setQueue(
             preferred ? enrichDemoQueue(DEMO_QUEUE) : []
@@ -574,6 +602,20 @@ export default function QueuePage() {
     [queue]
   );
 
+  /** Checked in to this session (on queue), including up-next / on-court slots. */
+  const checkedInQueuePlayers = useMemo(
+    () =>
+      [...queue]
+        .filter(
+          (q) =>
+            q.status === "waiting" ||
+            q.status === "called" ||
+            q.status === "playing"
+        )
+        .sort(waiterSort),
+    [queue]
+  );
+
   // Full session board: on-court first, then waiters by saved position.
   const liveBoardAll = useMemo(() => {
     const statusRank = (status: QueueEntry["status"]) => {
@@ -597,14 +639,22 @@ export default function QueuePage() {
 
   const courtNameByQueueId = useMemo(() => {
     const map = new Map<string, string>();
+    const onCourtIds = new Set(
+      primaryOnCourtMatches(activeMatches).map((m) => m.id)
+    );
     for (const match of activeMatches) {
-      if (match.status !== "in_progress" || !match.court?.name) continue;
-      const ids = [...match.team_a, ...match.team_b];
-      for (const entry of queue) {
-        if (entry.status !== "playing") continue;
-        const personId = entry.walk_in_id ?? entry.member_id;
-        if (personId && ids.includes(personId)) {
-          map.set(entry.id, match.court.name);
+      if (!match.court?.name) continue;
+      const label = onCourtIds.has(match.id)
+        ? match.status === "in_progress"
+          ? match.court.name
+          : match.court.name
+        : `Up next · ${match.court.name}`;
+      for (const mp of match.team_a
+        .concat(match.team_b)
+        .map((personId) => queue.find((e) => (e.walk_in_id ?? e.member_id) === personId))
+        .filter(Boolean) as QueueEntry[]) {
+        if (mp.status === "playing") {
+          map.set(mp.id, label);
         }
       }
     }
@@ -632,32 +682,37 @@ export default function QueuePage() {
   }, [sessionId, waitingAll.length]);
 
   const waiting = useMemo(() => {
-    if (matchingStyle === "auto_balanced" || matchingStyle === "mixed_doubles") {
-      return waitingAll.filter((q) => (q.lane ?? "main") === "main");
-    }
-    if (matchingStyle === "skill_separated") {
-      return waitingAll.filter(
-        (q) => (q.skill_level ?? "intermediate") === activeLane
-      );
+    if (
+      matchingStyle === "auto_balanced" ||
+      matchingStyle === "mixed_doubles" ||
+      matchingStyle === "skill_separated"
+    ) {
+      return waitingAll;
     }
     return waitingAll.filter((q) => (q.lane ?? "main") === activeLane);
   }, [waitingAll, matchingStyle, activeLane]);
 
   const liveBoard = useMemo(() => {
-    if (matchingStyle === "auto_balanced" || matchingStyle === "mixed_doubles") {
-      return liveBoardAll.filter((q) => (q.lane ?? "main") === "main");
-    }
-    if (matchingStyle === "skill_separated") {
-      return liveBoardAll.filter(
-        (q) => (q.skill_level ?? "intermediate") === activeLane
-      );
+    if (
+      matchingStyle === "auto_balanced" ||
+      matchingStyle === "mixed_doubles" ||
+      matchingStyle === "skill_separated"
+    ) {
+      return liveBoardAll;
     }
     return liveBoardAll.filter((q) => (q.lane ?? "main") === activeLane);
   }, [liveBoardAll, matchingStyle, activeLane]);
 
+  const skillMatchCursor = useMemo(
+    () => parseSkillMatchmakingCursor(selectedSession?.style_config),
+    [selectedSession?.style_config]
+  );
+
   const nextPreview = useMemo(
-    () => buildOpenPlayPreviewBoard(waiting, matchingStyle, 1).next_matches[0] ?? null,
-    [waiting, matchingStyle]
+    () =>
+      buildOpenPlayPreviewBoard(waiting, matchingStyle, 1, skillMatchCursor)
+        .next_matches[0] ?? null,
+    [waiting, matchingStyle, skillMatchCursor]
   );
   const nextMatch = nextPreview
     ? [...nextPreview.team_a, ...nextPreview.team_b]
@@ -678,16 +733,19 @@ export default function QueuePage() {
     manualSelectedIds.size === 4;
 
   const liveMatches = useMemo(
-    () =>
-      activeMatches.filter(
-        (m) => Boolean(m.court_id) && m.status === "in_progress"
-      ),
+    () => primaryOnCourtMatches(activeMatches),
     [activeMatches]
+  );
+  const liveMatchIds = useMemo(
+    () => new Set(liveMatches.map((m) => m.id)),
+    [liveMatches]
   );
   const scheduledUpcoming = useMemo(
     () =>
       [...activeMatches]
-        .filter((m) => m.status === "scheduled")
+        .filter(
+          (m) => m.status === "scheduled" && !liveMatchIds.has(m.id)
+        )
         .sort((a, b) => {
           const sa = a.started_at;
           const sb = b.started_at;
@@ -701,7 +759,7 @@ export default function QueuePage() {
           if (byCreated !== 0) return byCreated;
           return a.id.localeCompare(b.id);
         }),
-    [activeMatches]
+    [activeMatches, liveMatchIds]
   );
 
   const sessionCourtsOrdered = useMemo(
@@ -728,24 +786,13 @@ export default function QueuePage() {
       buckets.set(court.id, []);
     }
 
-    for (const m of scheduledUpcoming) {
-      if (!m.court_id || !buckets.has(m.court_id)) continue;
-      buckets.get(m.court_id)!.push({
-        key: m.id,
-        courtLabel: m.court?.name ?? "Court",
-        team_a_names: m.team_a_names ?? [],
-        team_b_names: m.team_b_names ?? [],
-        match: m,
-        isPreview: false,
-      });
-    }
-
     if (sessionCourtsOrdered.length > 0) {
       const maxPreviews = Math.max(sessionCourtsOrdered.length * 5, 12);
       const previewBoard = buildOpenPlayPreviewBoard(
         waiting,
         matchingStyle,
-        maxPreviews
+        maxPreviews,
+        skillMatchCursor
       );
       previewBoard.next_matches.forEach((preview, index) => {
         const court =
@@ -774,10 +821,11 @@ export default function QueuePage() {
     }
 
     for (const m of scheduledUpcoming) {
-      if (m.court_id && buckets.has(m.court_id)) continue;
       rows.push({
         key: m.id,
-        courtLabel: m.court?.name ?? "Waiting for court",
+        courtLabel: m.court_id
+          ? `Up next · ${m.court?.name ?? "court"}`
+          : "Waiting for court",
         team_a_names: m.team_a_names ?? [],
         team_b_names: m.team_b_names ?? [],
         match: m,
@@ -786,7 +834,14 @@ export default function QueuePage() {
     }
 
     return rows;
-  }, [sessionCourtsOrdered, scheduledUpcoming, waiting, matchingStyle]);
+  }, [
+    sessionCourtsOrdered,
+    scheduledUpcoming,
+    waiting,
+    matchingStyle,
+    skillMatchCursor,
+    liveMatchIds,
+  ]);
 
   const openManualMatch = () => {
     setManualTeamA(emptyTeamSlots());
@@ -816,8 +871,7 @@ export default function QueuePage() {
       });
     }
     setMatchingStyle(style);
-    const nextLanes = lanesForStyle(style);
-    setActiveLane(nextLanes[0]?.key ?? "main");
+    setActiveLane(defaultActiveLaneForStyle(style));
     if (style === "skill_courts" || style === "skill_separated") {
       setQueue((prev) =>
         prev.map((q) => ({
@@ -1077,6 +1131,123 @@ export default function QueuePage() {
     }
   };
 
+  const handleStartMatchmaking = async () => {
+    if (paused) {
+      toast.error("Queue is paused");
+      return;
+    }
+    if (!sessionId) {
+      toast.error("Select a session first");
+      return;
+    }
+    if (selectedSession && selectedSession.status !== "open" && !isDemoMode) {
+      toast.error("Session must be open to start matchmaking");
+      return;
+    }
+
+    setMatchmakingBusy(true);
+    try {
+      if (isDemoMode) {
+        setDemoMatchmakingActive(true);
+        setQueueSessions((prev) =>
+          prev.map((s) =>
+            s.id === sessionId ? { ...s, matchmaking_active: true } : s
+          )
+        );
+        toast.success("Matchmaking started");
+        if (canGenerate) {
+          await handleAutoMatch();
+        }
+        return;
+      }
+
+      const { createClient } = await import("@/lib/supabase/client");
+      const supabase = createClient();
+      const created = await startOpenPlayMatchmaking(supabase, sessionId);
+      await loadLiveQueue(sessionId);
+      void broadcastTvOpenPlayUpdate(supabase, {
+        reason: "generate_match",
+        branchId: branch?.id,
+      });
+      toast.success(
+        created > 0 ? `Matchmaking active — ${created} match(es) created` : "Matchmaking active",
+        created > 0
+          ? undefined
+          : {
+              description:
+                matchingStyle === "skill_courts"
+                  ? "Auto-match needs 4 waiters in the same skill tab and a free assigned court. Existing upcoming matches stay in the sidebar."
+                  : "Auto-match needs at least 4 waiters waiting. Existing upcoming matches stay in the sidebar.",
+            }
+      );
+    } catch (err) {
+      const message =
+        err instanceof Error ? err.message : "Failed to start matchmaking";
+      toast.error(message);
+    } finally {
+      setMatchmakingBusy(false);
+    }
+  };
+
+  const handleRunMatchmaking = async () => {
+    if (paused) {
+      toast.error("Queue is paused");
+      return;
+    }
+    if (!sessionId) return;
+
+    setMatchmakingBusy(true);
+    try {
+      if (isDemoMode) {
+        if (canGenerate) {
+          await handleAutoMatch();
+        } else {
+          toast.message("Not enough waiters for a match yet");
+        }
+        return;
+      }
+
+      const { createClient } = await import("@/lib/supabase/client");
+      const supabase = createClient();
+      const upcomingNullBefore = activeMatches.filter(
+        (m) => m.status === "scheduled" && !m.court_id
+      ).length;
+      const created = await tryOpenPlayMatchmaking(supabase, sessionId);
+      await loadLiveQueue(sessionId);
+      if (created > 0) {
+        toast.success(`${created} match(es) created`);
+      } else if (!matchmakingActive) {
+        toast.warning("Matchmaking is not active", {
+          description: "Use Start generating matches on the session roster first.",
+        });
+      } else if (paused) {
+        toast.warning("Queue is paused");
+      } else {
+        const pipelineFull = upcomingNullBefore >= 3;
+        const needMore =
+          matchingStyle === "mixed_doubles"
+            ? "Need 2 men and 2 women waiting."
+            : "Need at least 4 players waiting.";
+        toast.warning(
+          pipelineFull
+            ? "Upcoming pipeline is full (3 matches ahead)"
+            : "No new matches created",
+          {
+            description: pipelineFull
+              ? "End or start an upcoming match, or wait for more players."
+              : needMore,
+          }
+        );
+      }
+    } catch (err) {
+      const message =
+        err instanceof Error ? err.message : "Failed to generate matches";
+      toast.error(message);
+    } finally {
+      setMatchmakingBusy(false);
+    }
+  };
+
   const handleCreateManualMatch = async () => {
     if (paused) {
       toast.error("Queue is paused");
@@ -1097,10 +1268,37 @@ export default function QueuePage() {
       return;
     }
 
-    const teamAIds = manualTeamA as [string, string];
-    const teamBIds = manualTeamB as [string, string];
+  const waitingIdSet = new Set(waitingAll.map((q) => q.id));
+  const earliestUpcoming = scheduledUpcoming[0] ?? null;
+  const blockedIds = collectManualMatchBlockedIds(
+    nextPreview?.queue_ids,
+    earliestUpcoming
+      ? { team_a: earliestUpcoming.team_a, team_b: earliestUpcoming.team_b }
+      : null,
+    waitingIdSet
+  );
+  const substituted = substituteManualTeams({
+    teamA: manualTeamA as [string, string],
+    teamB: manualTeamB as [string, string],
+    waitingAll,
+    matchingStyle,
+    blockedIds,
+  });
+  for (const warning of substituted.warnings) {
+    toast.warning(warning);
+  }
+  if (substituted.swaps.length > 0) {
+    toast.message("Next-in-line players protected", {
+      description: substituted.swaps
+        .map((s) => `${s.fromName} → ${s.toName}`)
+        .join(", "),
+    });
+  }
+
+    const teamAIds = substituted.teamA;
+    const teamBIds = substituted.teamB;
     const nameFor = (id: string) => {
-      const entry = waitingAll.find((q) => q.id === id);
+      const entry = checkedInQueuePlayers.find((q) => q.id === id);
       return entry ? queuePlayerName(entry) : "Player";
     };
     const teamANames = teamAIds.map(nameFor);
@@ -1379,6 +1577,7 @@ export default function QueuePage() {
 
   const addPlayerToQueueWithPayment = async (
     player: OpenPlayPlayer,
+    lane: string,
     payment?: OpenPlayPaymentResult
   ) => {
     setAdding(true);
@@ -1408,7 +1607,7 @@ export default function QueuePage() {
           party_size: 1,
           joined_at: new Date().toISOString(),
           called_at: null,
-          lane: defaultLaneForStyle(matchingStyle, skill),
+          lane: lane || defaultLaneForStyle(matchingStyle, skill),
           skill_level: skill,
           gender: player.gender,
           member: {
@@ -1453,12 +1652,15 @@ export default function QueuePage() {
         supabase,
         activeId,
         player.id,
-        payment
-          ? {
-              paymentMethod: payment.method,
-              amountTenderedCents: payment.amountTenderedCents ?? null,
-            }
-          : undefined
+        {
+          lane,
+          payment: payment
+            ? {
+                paymentMethod: payment.method,
+                amountTenderedCents: payment.amountTenderedCents ?? null,
+              }
+            : undefined,
+        }
       );
       await loadLiveQueue(activeId);
       toast.success("Player added to queue");
@@ -1482,61 +1684,39 @@ export default function QueuePage() {
     }
   };
 
-  const handleAddPlayer = async (player: OpenPlayPlayer) => {
-    try {
-      if (
-        queue.some(
+  const handleAddPlayerToQueue = async (
+    player: OpenPlayPlayer,
+    lane: string,
+    payment?: OpenPlayPaymentResult
+  ) => {
+    if (
+      queue.some(
+        (q) =>
+          q.walk_in_id === player.id &&
+          (q.status === "waiting" ||
+            q.status === "called" ||
+            q.status === "playing")
+      )
+    ) {
+      toast.error("Player already in queue");
+      return;
+    }
+    await addPlayerToQueueWithPayment(player, lane, payment);
+  };
+
+  const excludedQueuePlayerIds = useMemo(
+    () =>
+      queue
+        .filter(
           (q) =>
-            q.walk_in_id === player.id &&
-            (q.status === "waiting" ||
-              q.status === "called" ||
-              q.status === "playing")
+            q.status === "waiting" ||
+            q.status === "called" ||
+            q.status === "playing"
         )
-      ) {
-        toast.error("Player already in queue");
-        return;
-      }
-
-      let feeCents = 15000;
-      if (isDemoMode) {
-        feeCents = 15000;
-      } else if (branch?.id) {
-        const { createClient } = await import("@/lib/supabase/client");
-        const supabase = createClient();
-        const fees = await getBranchFeeDefaults(supabase, branch.id);
-        feeCents =
-          fees.walk_in_open_play_fee_cents ||
-          fees.default_open_play_fee_cents ||
-          0;
-      }
-
-      setQueueFeeCents(feeCents);
-
-      if (feeCents <= 0) {
-        await addPlayerToQueueWithPayment(player);
-        return;
-      }
-
-      setPendingQueuePlayer(player);
-    } catch (err) {
-      const message =
-        err instanceof Error ? err.message : "Failed to start payment";
-      toast.error(message);
-    }
-  };
-
-  const confirmQueuePayment = async (result: OpenPlayPaymentResult) => {
-    if (!pendingQueuePlayer) return;
-    setConfirmingQueuePay(true);
-    try {
-      await addPlayerToQueueWithPayment(pendingQueuePlayer, result);
-      setPendingQueuePlayer(null);
-    } catch {
-      // toast already shown
-    } finally {
-      setConfirmingQueuePay(false);
-    }
-  };
+        .map((q) => q.walk_in_id)
+        .filter((id): id is string => Boolean(id)),
+    [queue]
+  );
 
   return (
     <DashboardShell>
@@ -1575,224 +1755,48 @@ export default function QueuePage() {
         }
       />
 
-      <div className="mb-4">
-        <div className="mb-2 flex items-center gap-2">
-          <CalendarClock className="h-4 w-4 text-primary" />
-          <h3 className="text-sm font-semibold tracking-tight">
-            Schedule sessions
-          </h3>
-        </div>
-        {queueSessions.length === 0 ? (
-          <Card>
-            <CardContent className="py-8">
-              <EmptyState
-                title="No open schedule sessions"
-                description="Create a schedule whose time window includes now, or wait for a scheduled session to open."
-                icon={<CalendarClock className="h-6 w-6" />}
-              />
-            </CardContent>
-          </Card>
-        ) : (
-          <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
-            {queueSessions.map((session) => {
-              const selected = session.id === sessionId;
-              const courtLabels = (session.session_courts ?? [])
-                .map((sc) => {
-                  const live =
-                    courts.find((c) => c.id === (sc.court?.id ?? sc.court_id)) ??
-                    null;
-                  const name = live?.name ?? sc.court?.name ?? "Court";
-                  const status = live?.status ?? sc.court?.status ?? "unknown";
-                  return { name, status };
-                })
-                .filter(Boolean);
-              return (
-                <button
-                  key={session.id}
-                  type="button"
-                  onClick={() => void selectQueueSession(session.id)}
-                  className={`rounded-2xl border p-4 text-left transition-colors ${
-                    selected
-                      ? "border-primary/60 bg-primary/5 shadow-sm"
-                      : "border-border/60 bg-background/40 hover:border-primary/30"
-                  }`}
-                >
-                  <div className="mb-2 flex flex-wrap items-center gap-2">
-                    <Badge
-                      variant={
-                        session.status === "open" ? "success" : "warning"
-                      }
-                    >
-                      {session.status}
-                    </Badge>
-                    {selected ? (
-                      <Badge variant="default">Selected</Badge>
-                    ) : null}
-                  </div>
-                  <p className="font-medium leading-snug">
-                    {session.title?.trim() || "Untitled session"}
-                  </p>
-                  <p className="mt-1 text-xs text-muted-foreground">
-                    {formatDateTime(session.starts_at)} →{" "}
-                    {formatDateTime(session.ends_at)}
-                  </p>
-                  <div className="mt-3 space-y-1.5 text-xs text-muted-foreground">
-                    <p className="inline-flex items-start gap-1.5">
-                      <MapPin className="mt-0.5 h-3.5 w-3.5 shrink-0" />
-                      <span>
-                        {courtLabels.length === 0
-                          ? "No courts assigned"
-                          : courtLabels
-                              .map((c) => `${c.name} (${c.status})`)
-                              .join(", ")}
-                      </span>
-                    </p>
-                    <p className="inline-flex items-center gap-1.5">
-                      <Users className="h-3.5 w-3.5" />
-                      {session.waiting_count} waiting
-                    </p>
-                  </div>
-                </button>
-              );
-            })}
-          </div>
-        )}
-      </div>
-
-      {selectedSession ? (
-        <Card className="mb-4">
-          <CardHeader className="pb-3">
-            <CardTitle className="flex items-center gap-2 text-base">
-              <MapPin className="h-4 w-4 text-primary" />
-              Assign courts
-            </CardTitle>
-          </CardHeader>
-          <CardContent className="space-y-3">
-            <p className="text-sm text-muted-foreground">
-              Choose which open-play courts this session can use for matches.
-            </p>
-            {openPlayCourts.length === 0 ? (
-              <p className="text-sm text-amber-600 dark:text-amber-300">
-                No open-play courts at this branch.
-              </p>
-            ) : (
-              <div className="grid gap-2 sm:grid-cols-2 xl:grid-cols-3">
-                {openPlayCourts.map((court) => {
-                  const checked = assignedCourtDraft.includes(court.id);
-                  return (
-                    <label
-                      key={court.id}
-                      className="flex cursor-pointer items-center gap-2 rounded-xl border border-border/60 bg-background/40 px-3 py-2 text-sm"
-                    >
-                      <input
-                        type="checkbox"
-                        className="h-4 w-4 rounded border-border"
-                        checked={checked}
-                        onChange={() => toggleAssignedCourt(court.id)}
-                      />
-                      <span className="min-w-0 flex-1">{court.name}</span>
-                      <span className="text-xs text-muted-foreground">
-                        {court.status}
-                      </span>
-                    </label>
-                  );
-                })}
-              </div>
-            )}
-            <Button
-              onClick={() => void saveAssignedCourts()}
-              disabled={
-                savingCourts ||
-                loadingQueue ||
-                assignedCourtDraft.length === 0 ||
-                openPlayCourts.length === 0
-              }
-            >
-              {savingCourts ? (
-                <Loader2 className="mr-2 h-4 w-4 animate-spin" />
-              ) : (
-                <MapPin className="mr-2 h-4 w-4" />
-              )}
-              Save courts
-            </Button>
-          </CardContent>
-        </Card>
-      ) : null}
-
-      <Card className="mb-4">
-        <CardHeader className="pb-3">
-          <CardTitle className="flex items-center gap-2 text-base">
-            <Shuffle className="h-4 w-4 text-primary" />
-            Matching Style
-          </CardTitle>
-        </CardHeader>
-        <CardContent className="space-y-3">
-          <div className="flex flex-wrap gap-2">
-            {MATCHING_STYLES.map((style) => (
-              <Button
-                key={style}
-                size="sm"
-                variant={matchingStyle === style ? "default" : "outline"}
-                onClick={() => handleStyleChange(style)}
-              >
-                {MATCHING_STYLE_LABELS[style]}
-              </Button>
-            ))}
-          </div>
-          <p className="text-sm text-muted-foreground">
-            {MATCHING_STYLE_DESCRIPTIONS[matchingStyle]}
-          </p>
-        </CardContent>
-      </Card>
+      <OpenPlaySessionSetup
+        sessions={queueSessions}
+        sessionId={sessionId}
+        onSelectSession={selectQueueSession}
+        selectedSession={selectedSession}
+        openPlayCourts={openPlayCourts}
+        assignedCourtDraft={assignedCourtDraft}
+        onToggleCourt={toggleAssignedCourt}
+        onSaveCourts={saveAssignedCourts}
+        savingCourts={savingCourts}
+        loadingQueue={loadingQueue}
+        matchingStyle={matchingStyle}
+        onMatchingStyleChange={handleStyleChange}
+      />
 
       {selectedSession ? (
         <div className="mb-4">
           <SessionPlayersPanel
             key={selectedSession.id}
             session={selectedSession}
+            queueEnabled={Boolean(sessionId)}
+            matchingStyle={matchingStyle}
+            lanes={lanes}
+            onAddPlayerToQueue={handleAddPlayerToQueue}
+            onRemoveFromQueue={(queueId) => {
+              if (isDemoMode) {
+                setQueue((prev) => prev.filter((q) => q.id !== queueId));
+              }
+            }}
+            matchmakingActive={matchmakingActive}
+            queuePaused={paused}
+            onStartMatchmaking={handleStartMatchmaking}
+            onRunMatchmaking={handleRunMatchmaking}
+            matchmakingBusy={matchmakingBusy}
+            queueBusy={adding || loadingQueue || !sessionId}
+            excludedQueuePlayerIds={excludedQueuePlayerIds}
             onChanged={async () => {
               await loadLiveQueue(selectedSession.id);
             }}
           />
         </div>
       ) : null}
-
-      <Card className="mb-4">
-        <CardHeader className="pb-3">
-          <CardTitle className="flex items-center gap-2 text-base">
-            <UserPlus className="h-4 w-4 text-primary" />
-            Walk-in to queue
-          </CardTitle>
-          <p className="text-xs font-normal text-muted-foreground">
-            Add players who are not already on this session&apos;s schedule.
-            They are also added to the session roster when queued.
-          </p>
-        </CardHeader>
-        <CardContent>
-          <PlayerManager
-            branchId={branch?.id}
-            isDemoMode={isDemoMode}
-            demoPlayers={demoPlayers}
-            onDemoPlayersChange={(next) => {
-              setDemoPlayers(next);
-              setDemoPlayersState(next);
-            }}
-            actionLabel="Add to queue"
-            onSelectPlayer={handleAddPlayer}
-            disabled={adding || loadingQueue || !sessionId}
-            excludedPlayerIds={queue
-              .filter(
-                (q) =>
-                  q.status === "waiting" ||
-                  q.status === "called" ||
-                  q.status === "playing"
-              )
-              .map((q) => q.walk_in_id)
-              .filter((id): id is string => Boolean(id))}
-            excludedActionLabel="In queue"
-          />
-        </CardContent>
-      </Card>
 
       {paused ? (
         <div className="mb-4 flex items-center gap-2 rounded-2xl bg-amber-500/10 px-4 py-3 text-sm text-amber-700 dark:text-amber-300">
@@ -1841,12 +1845,8 @@ export default function QueuePage() {
                     {lane.label}
                     <Badge variant="secondary" className="ml-1">
                       {
-                        liveBoardAll.filter((q) => {
-                          if (matchingStyle === "skill_separated") {
-                            return (q.skill_level ?? "intermediate") === lane.key;
-                          }
-                          return (q.lane ?? "main") === lane.key;
-                        }).length
+                        liveBoardAll.filter((q) => (q.lane ?? "main") === lane.key)
+                          .length
                       }
                     </Badge>
                   </TabsTrigger>
@@ -1866,7 +1866,7 @@ export default function QueuePage() {
           ) : liveBoard.length === 0 ? (
             <EmptyState
               title="Queue is empty"
-              description="Check players in from the session roster above, or add a walk-in."
+              description="Use Find player → Add to live queue, or check in from the session roster."
               icon={<ListOrdered className="h-6 w-6" />}
             />
           ) : (
@@ -1915,7 +1915,7 @@ export default function QueuePage() {
                             {q.walk_in_id
                               ? "Player"
                               : `ELO ${q.member?.elo_rating ?? "—"}`}
-                            {q.skill_level
+                            {matchingStyle !== "skill_separated" && q.skill_level
                               ? ` · ${SKILL_LEVEL_LABELS[q.skill_level as SkillLevel] ?? q.skill_level}`
                               : ""}
                             {q.gender ? ` · ${q.gender}` : ""}
@@ -1925,7 +1925,9 @@ export default function QueuePage() {
                         <Badge variant={STATUS_VARIANT[q.status]}>{q.status}</Badge>
                         {onCourt ? (
                           <span className="text-xs text-muted-foreground">
-                            On court
+                            {courtLabel?.startsWith("Upcoming")
+                              ? "Up next"
+                              : "On court"}
                           </span>
                         ) : (
                           <div className="flex gap-1">
@@ -2053,7 +2055,7 @@ export default function QueuePage() {
                             </div>
                             <p className="text-xs text-muted-foreground">
                               Keeps place in queue when returned
-                              {q.skill_level
+                              {matchingStyle !== "skill_separated" && q.skill_level
                                 ? ` · ${SKILL_LEVEL_LABELS[q.skill_level as SkillLevel] ?? q.skill_level}`
                                 : ""}
                               {q.gender ? ` · ${q.gender}` : ""}
@@ -2178,7 +2180,7 @@ export default function QueuePage() {
                 onClick={openManualMatch}
                 disabled={
                   paused ||
-                  waitingAll.length < 4 ||
+                  checkedInQueuePlayers.length < 4 ||
                   generating ||
                   creatingManual
                 }
@@ -2211,7 +2213,13 @@ export default function QueuePage() {
                       <p className="text-sm font-semibold">
                         {m.court?.name ?? "Court"}
                       </p>
-                      <Badge variant="success">live</Badge>
+                      <Badge
+                        variant={
+                          m.status === "in_progress" ? "success" : "secondary"
+                        }
+                      >
+                        {m.status === "in_progress" ? "live" : "on court"}
+                      </Badge>
                     </div>
                     <p className="text-xs text-muted-foreground">
                       {(m.team_a_names ?? []).join(" & ") || "Team A"} vs{" "}
@@ -2394,8 +2402,9 @@ export default function QueuePage() {
           <DialogHeader>
             <DialogTitle>Create manual match</DialogTitle>
             <DialogDescription>
-              Pick 2 players for Team A and 2 for Team B from anyone waiting.
-              Leave court unselected to queue as an upcoming match.
+              Pick 2 players for Team A and 2 for Team B from players checked in
+              to this session. Leave court unselected to queue as an upcoming
+              match.
             </DialogDescription>
           </DialogHeader>
 
@@ -2441,34 +2450,18 @@ export default function QueuePage() {
                   {label}
                 </p>
                 {slots.map((value, index) => (
-                  <select
+                  <ManualMatchPlayerSelect
                     key={`${label}-${index}`}
-                    className={selectClassName}
                     value={value}
-                    onChange={(e) => {
+                    placeholder={`Player ${index + 1}…`}
+                    options={checkedInQueuePlayers}
+                    blockedIds={manualSelectedIds}
+                    onChange={(nextId) => {
                       const next: TeamSlots = [...slots] as TeamSlots;
-                      next[index] = e.target.value;
+                      next[index] = nextId;
                       setSlots(next);
                     }}
-                  >
-                    <option value="">Player {index + 1}…</option>
-                    {waitingAll
-                      .filter((q) => q.status === "waiting")
-                      .map((q) => (
-                        <option
-                          key={q.id}
-                          value={q.id}
-                          disabled={
-                            manualSelectedIds.has(q.id) && q.id !== value
-                          }
-                        >
-                          {queuePlayerName(q)}
-                          {q.skill_level
-                            ? ` · ${SKILL_LEVEL_LABELS[q.skill_level as SkillLevel] ?? q.skill_level}`
-                            : ""}
-                        </option>
-                      ))}
-                  </select>
+                  />
                 ))}
               </div>
             ))}
@@ -2499,17 +2492,6 @@ export default function QueuePage() {
         </DialogContent>
       </Dialog>
 
-      <OpenPlayPaymentDialog
-        open={!!pendingQueuePlayer}
-        onOpenChange={(open) => {
-          if (!open) setPendingQueuePlayer(null);
-        }}
-        playerName={pendingQueuePlayer?.full_name ?? ""}
-        feeCents={queueFeeCents}
-        confirming={confirmingQueuePay || adding}
-        confirmLabel="Pay & add to queue"
-        onConfirm={confirmQueuePayment}
-      />
     </DashboardShell>
   );
 }

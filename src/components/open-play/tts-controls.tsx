@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { Volume2, VolumeX } from "lucide-react";
+import { Loader2, Volume2, VolumeX } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Label } from "@/components/ui/label";
 import {
@@ -13,9 +13,14 @@ import {
   setTtsEnabled,
   setTtsMuted,
   setTtsVoice,
+  speakText,
+  startPiperBackgroundBoot,
+  subscribePiperBoot,
   type PiperVoiceId,
 } from "@/lib/tts/piper";
 import { cn } from "@/lib/utils";
+
+const TEST_PHRASE = "This is a test announcement from The Grounds.";
 
 export function TtsControls({
   className,
@@ -31,6 +36,8 @@ export function TtsControls({
   const [voice, setVoice] = useState<PiperVoiceId>("ryan_high");
   const [enabled, setEnabled] = useState(false);
   const [hydrated, setHydrated] = useState(false);
+  const [bootLoading, setBootLoading] = useState(false);
+  const [testing, setTesting] = useState(false);
 
   useEffect(() => {
     setMuted(isTtsMuted());
@@ -40,15 +47,36 @@ export function TtsControls({
   }, []);
 
   useEffect(() => {
+    if (variant === "tv") {
+      const unsub = subscribePiperBoot((s) => {
+        setBootLoading(s.phase === "loading");
+      });
+      return unsub;
+    }
     if (!hydrated || !enabled) return;
     void preloadPiperVoice().catch(() => {
       /* background warm — announce path still works */
     });
-  }, [hydrated, enabled]);
+  }, [hydrated, enabled, variant]);
 
   if (!hydrated) return null;
 
   const isTv = variant === "tv";
+
+  const runTestVoice = async () => {
+    if (isTv) {
+      void startPiperBackgroundBoot({ enableTtsOnSuccess: true });
+    }
+    setTesting(true);
+    try {
+      await speakText(TEST_PHRASE, {
+        requireEnabled: false,
+        interrupt: true,
+      });
+    } finally {
+      setTesting(false);
+    }
+  };
 
   return (
     <div
@@ -72,13 +100,38 @@ export function TtsControls({
             setEnabled(true);
             setTtsMuted(false);
             setMuted(false);
-            void preloadPiperVoice().catch(() => {
-              /* background warm after enable gesture */
-            });
+            if (isTv) {
+              void startPiperBackgroundBoot({ enableTtsOnSuccess: true });
+            } else {
+              void preloadPiperVoice().catch(() => {
+                /* background warm after enable gesture */
+              });
+            }
           }}
         >
           <Volume2 className="h-4 w-4" />
           Enable announcements
+        </Button>
+      ) : null}
+
+      {isTv ? (
+        <Button
+          type="button"
+          size="sm"
+          variant="outline"
+          className="border-white/20 bg-white/5 text-white/90 hover:bg-white/10"
+          disabled={testing}
+          title={
+            bootLoading ? "Voice agent loading…" : "Play a test announcement"
+          }
+          onClick={() => void runTestVoice()}
+        >
+          {testing || bootLoading ? (
+            <Loader2 className="h-4 w-4 animate-spin" />
+          ) : (
+            <Volume2 className="h-4 w-4" />
+          )}
+          Test voice
         </Button>
       ) : null}
 

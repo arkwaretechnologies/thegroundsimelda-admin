@@ -124,3 +124,15 @@ export async function payRegistration(
   if (error) throw error;
   return data as OpenPlayRegistrationRow;
 }
+
+export async function removeRegistrationFromQueue(
+  client: Client,
+  registrationId: string
+) {
+  const { data, error } = await client.rpc(
+    "remove_open_play_registration_from_queue",
+    { p_registration_id: registrationId }
+  );
+  if (error) throw error;
+  return data as OpenPlayRegistrationRow;
+}

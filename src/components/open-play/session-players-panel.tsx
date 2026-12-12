@@ -1,51 +1,48 @@
 "use client";
 
 import { useEffect, useMemo, useState } from "react";
-import { Banknote, Check, Loader2, Search, Users, X } from "lucide-react";
+import {
+  Banknote,
+  Check,
+  CheckCircle2,
+  Circle,
+  Loader2,
+  Search,
+  Users,
+  Wand2,
+  X,
+} from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
-import { Input } from "@/components/ui/input";
-import { Label } from "@/components/ui/label";
-import { DEMO_MEMBERS } from "@/lib/demo-data";
 import {
   getDemoPlayers,
   setDemoPlayers,
   subscribeDemoPlayers,
 } from "@/lib/demo-players";
-import { SKILL_LEVEL_LABELS, type SkillLevel } from "@/lib/constants";
-import { formatCurrency } from "@/lib/utils";
+import { type MatchingStyle, type SkillLevel } from "@/lib/constants";
 import { useAuthStore } from "@/store";
-import { listMembers } from "@/services/members";
 import {
   addMemberRegistration,
   cancelRegistration,
   checkInRegistration,
   listSessionRegistrations,
   payRegistration,
+  removeRegistrationFromQueue,
   type OpenPlayRegistrationRow,
-  type RegistrationStatus,
 } from "@/services/registrations";
 import { addPlayerToSchedule } from "@/services/players";
-import { PlayerManager } from "@/components/open-play/player-manager";
+import { PlayerFindModal } from "@/components/open-play/player-find-modal";
 import {
   OpenPlayPaymentDialog,
   type OpenPlayPaymentResult,
 } from "@/components/open-play/open-play-payment-dialog";
 import type { Member, OpenPlayPlayer } from "@/types";
 import type { OpenPlaySessionRow } from "@/services/sessions";
+import { cn } from "@/lib/utils";
 
 const DEMO_OPEN_PLAY_FEE_CENTS = 15000;
-
-const REG_STATUS_VARIANT: Record<
-  RegistrationStatus,
-  "secondary" | "success" | "destructive"
-> = {
-  registered: "secondary",
-  checked_in: "success",
-  cancelled: "destructive",
-};
 
 const CHECK_IN_EARLY_MS = 10 * 60 * 1000;
 
@@ -95,15 +92,44 @@ function withPaymentDefaults(
   };
 }
 
+type LaneOption = { key: string; label: string };
+
 export function SessionPlayersPanel({
   session,
   onClose,
   onChanged,
+  queueEnabled = false,
+  matchingStyle = "auto_balanced",
+  lanes = [{ key: "main", label: "Main Queue" }],
+  onAddPlayerToQueue,
+  onRemoveFromQueue,
+  queueBusy,
+  excludedQueuePlayerIds,
+  matchmakingActive = false,
+  queuePaused = false,
+  onStartMatchmaking,
+  onRunMatchmaking,
+  matchmakingBusy = false,
 }: {
   session: OpenPlaySessionRow;
   onClose?: () => void;
-  /** Fired after roster/check-in/payment changes so Queue can refresh the live board. */
   onChanged?: () => void | Promise<void>;
+  queueEnabled?: boolean;
+  matchingStyle?: MatchingStyle;
+  lanes?: LaneOption[];
+  onAddPlayerToQueue?: (
+    player: OpenPlayPlayer,
+    lane: string,
+    payment?: OpenPlayPaymentResult
+  ) => Promise<void>;
+  onRemoveFromQueue?: (queueId: string) => void | Promise<void>;
+  queueBusy?: boolean;
+  excludedQueuePlayerIds?: Iterable<string>;
+  matchmakingActive?: boolean;
+  queuePaused?: boolean;
+  onStartMatchmaking?: () => void | Promise<void>;
+  onRunMatchmaking?: () => void | Promise<void>;
+  matchmakingBusy?: boolean;
 }) {
   const { isDemoMode, branch } = useAuthStore();
   const [rows, setRows] = useState<OpenPlayRegistrationRow[]>([]);
@@ -113,15 +139,15 @@ export function SessionPlayersPanel({
     null
   );
   const [confirmingPay, setConfirmingPay] = useState(false);
-
-  const [memberQuery, setMemberQuery] = useState("");
-  const [memberResults, setMemberResults] = useState<Member[]>([]);
-  const [searchingMembers, setSearchingMembers] = useState(false);
+  const [findOpen, setFindOpen] = useState(false);
   const [demoPlayers, setDemoPlayersState] = useState<OpenPlayPlayer[]>(() =>
     getDemoPlayers()
   );
 
-  useEffect(() => subscribeDemoPlayers(() => setDemoPlayersState(getDemoPlayers())), []);
+  useEffect(
+    () => subscribeDemoPlayers(() => setDemoPlayersState(getDemoPlayers())),
+    []
+  );
 
   async function loadLive() {
     const { createClient } = await import("@/lib/supabase/client");
@@ -170,52 +196,12 @@ export function SessionPlayersPanel({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [session.id, isDemoMode]);
 
-  useEffect(() => {
-    let cancelled = false;
-    const q = memberQuery.trim();
-
-    async function search() {
-      if (q.length < 1) {
-        setMemberResults([]);
-        return;
-      }
-      setSearchingMembers(true);
-      try {
-        if (isDemoMode) {
-          const filtered = DEMO_MEMBERS.filter((m) =>
-            m.full_name.toLowerCase().includes(q.toLowerCase())
-          ).slice(0, 8);
-          if (!cancelled) setMemberResults(filtered);
-          return;
-        }
-        const { createClient } = await import("@/lib/supabase/client");
-        const supabase = createClient();
-        const result = await listMembers(supabase, {
-          branchId: branch?.id,
-          search: q,
-          pageSize: 8,
-        });
-        if (!cancelled) setMemberResults(result.data);
-      } catch {
-        if (!cancelled) setMemberResults([]);
-      } finally {
-        if (!cancelled) setSearchingMembers(false);
-      }
-    }
-
-    const t = window.setTimeout(() => void search(), 250);
-    return () => {
-      cancelled = true;
-      window.clearTimeout(t);
-    };
-  }, [memberQuery, isDemoMode, branch?.id]);
-
   const activeRows = useMemo(
     () => rows.filter((r) => r.status !== "cancelled"),
     [rows]
   );
 
-  const excludedPlayerIds = useMemo(
+  const excludedRosterPlayerIds = useMemo(
     () =>
       activeRows
         .map((r) => r.walk_in_id)
@@ -223,95 +209,104 @@ export function SessionPlayersPanel({
     [activeRows]
   );
 
+  const maybeAutoCheckInRegistration = async (
+    row: OpenPlayRegistrationRow
+  ): Promise<void> => {
+    if (!matchmakingActive) return;
+    if (row.status !== "registered" || !row.paid) return;
+    if (!canCheckIn(session)) return;
+    await checkIn(row);
+  };
+
+  const findIntents = useMemo(() => {
+    const list: ("roster" | "queue")[] = ["roster"];
+    if (queueEnabled && onAddPlayerToQueue) list.push("queue");
+    return list;
+  }, [queueEnabled, onAddPlayerToQueue]);
+
   const addMember = async (member: Member) => {
-    setBusyId(member.id);
-    try {
-      if (isDemoMode) {
-        if (
-          rows.some(
-            (r) => r.profile_id === member.id && r.status !== "cancelled"
-          )
-        ) {
-          toast.error("Member already on this session roster");
-          return;
-        }
-        const row = withPaymentDefaults({
-          id: `reg-demo-${Date.now()}`,
-          session_id: session.id,
-          profile_id: member.id,
-          walk_in_id: null,
-          full_name: member.full_name,
-          gender: (member.gender as "male" | "female" | null) ?? null,
-          skill_level: null,
-          status: "registered",
-          checked_in_at: null,
-          queue_id: null,
-          created_at: new Date().toISOString(),
-          created_by: null,
-          profile: { id: member.id, full_name: member.full_name },
-          walk_in: null,
-        });
+    if (isDemoMode) {
+      if (
+        rows.some(
+          (r) => r.profile_id === member.id && r.status !== "cancelled"
+        )
+      ) {
+        toast.error("Member already on this session roster");
+        return;
+      }
+      const row = withPaymentDefaults({
+        id: `reg-demo-${Date.now()}`,
+        session_id: session.id,
+        profile_id: member.id,
+        walk_in_id: null,
+        full_name: member.full_name,
+        gender: (member.gender as "male" | "female" | null) ?? null,
+        skill_level: null,
+        status: "registered",
+        checked_in_at: null,
+        queue_id: null,
+        created_at: new Date().toISOString(),
+        created_by: null,
+        profile: { id: member.id, full_name: member.full_name },
+        walk_in: null,
+      });
         setRows((prev) => [...prev, row]);
-        setMemberQuery("");
-        setMemberResults([]);
         toast.success(`${member.full_name} added to roster`);
+        await maybeAutoCheckInRegistration(row);
         await notifyChanged();
         return;
       }
 
       const { createClient } = await import("@/lib/supabase/client");
       const supabase = createClient();
-      await addMemberRegistration(supabase, {
+      const reg = await addMemberRegistration(supabase, {
         sessionId: session.id,
         profileId: member.id,
         gender: (member.gender as "male" | "female" | null) ?? null,
       });
       await loadLive();
-      setMemberQuery("");
-      setMemberResults([]);
       toast.success(`${member.full_name} added to roster`);
+      const fresh =
+        (await listSessionRegistrations(supabase, session.id)).find(
+          (r) => r.id === reg.id
+        ) ?? reg;
+      await maybeAutoCheckInRegistration(fresh);
+      await loadLive();
       await notifyChanged();
-    } catch (err) {
-      const message =
-        err instanceof Error ? err.message : "Failed to add member";
-      toast.error(message);
-    } finally {
-      setBusyId(null);
-    }
   };
 
   const addPlayer = async (player: OpenPlayPlayer) => {
-    try {
-      if (
-        rows.some(
-          (r) =>
-            r.walk_in_id === player.id &&
-            (r.status === "registered" || r.status === "checked_in")
-        )
-      ) {
-        toast.error("Player already on this session roster");
-        return;
-      }
+    if (
+      rows.some(
+        (r) =>
+          r.walk_in_id === player.id &&
+          (r.status === "registered" || r.status === "checked_in")
+      )
+    ) {
+      toast.error("Player already on this session roster");
+      return;
+    }
 
-      if (isDemoMode) {
-        const row = withPaymentDefaults({
-          id: `reg-demo-player-${Date.now()}`,
-          session_id: session.id,
-          profile_id: null,
-          walk_in_id: player.id,
-          full_name: player.full_name,
-          gender: player.gender,
-          skill_level: player.skill_level as SkillLevel,
-          status: "registered",
-          checked_in_at: null,
-          queue_id: null,
-          created_at: new Date().toISOString(),
-          created_by: null,
-          profile: null,
-          walk_in: { id: player.id, full_name: player.full_name },
-        });
+    if (isDemoMode) {
+      const row = withPaymentDefaults({
+        id: `reg-demo-player-${Date.now()}`,
+        session_id: session.id,
+        profile_id: null,
+        walk_in_id: player.id,
+        full_name: player.full_name,
+        gender: player.gender,
+        skill_level: player.skill_level as SkillLevel,
+        status: "registered",
+        checked_in_at: null,
+        queue_id: null,
+        created_at: new Date().toISOString(),
+        created_by: null,
+        profile: null,
+        walk_in: { id: player.id, full_name: player.full_name },
+      });
         setRows((prev) => [...prev, row]);
         toast.success(`${player.full_name} added to roster`);
+        await maybeAutoCheckInRegistration(row);
         await notifyChanged();
         return;
       }
@@ -321,19 +316,12 @@ export function SessionPlayersPanel({
       await addPlayerToSchedule(supabase, session.id, player.id);
       await loadLive();
       toast.success(`${player.full_name} added to roster`);
+      const added = (await listSessionRegistrations(supabase, session.id)).find(
+        (r) => r.walk_in_id === player.id && r.status !== "cancelled"
+      );
+      if (added) await maybeAutoCheckInRegistration(added);
+      await loadLive();
       await notifyChanged();
-    } catch (err) {
-      const message =
-        err instanceof Error
-          ? err.message
-          : typeof err === "object" &&
-              err &&
-              "message" in err &&
-              typeof (err as { message: unknown }).message === "string"
-            ? (err as { message: string }).message
-            : "Failed to add player";
-      toast.error(message);
-    }
   };
 
   const removeRow = async (row: OpenPlayRegistrationRow) => {
@@ -358,6 +346,46 @@ export function SessionPlayersPanel({
     } catch (err) {
       const message =
         err instanceof Error ? err.message : "Failed to remove player";
+      toast.error(message);
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const removeFromQueue = async (row: OpenPlayRegistrationRow) => {
+    if (!row.queue_id && row.status !== "checked_in") {
+      toast.error("Player is not in the queue");
+      return;
+    }
+    setBusyId(row.id);
+    try {
+      if (isDemoMode) {
+        setRows((prev) =>
+          prev.map((r) =>
+            r.id === row.id
+              ? {
+                  ...r,
+                  status: "registered",
+                  queue_id: null,
+                  checked_in_at: null,
+                }
+              : r
+          )
+        );
+        if (row.queue_id) await onRemoveFromQueue?.(row.queue_id);
+        toast.success(`${row.full_name} removed from queue`);
+        await notifyChanged();
+        return;
+      }
+      const { createClient } = await import("@/lib/supabase/client");
+      const supabase = createClient();
+      await removeRegistrationFromQueue(supabase, row.id);
+      await loadLive();
+      toast.success(`${row.full_name} removed from queue`);
+      await notifyChanged();
+    } catch (err) {
+      const message =
+        err instanceof Error ? err.message : "Failed to remove from queue";
       toast.error(message);
     } finally {
       setBusyId(null);
@@ -450,10 +478,21 @@ export function SessionPlayersPanel({
     }
   };
 
+  const handleAddToQueue = async (
+    player: OpenPlayPlayer,
+    lane: string,
+    payment?: OpenPlayPaymentResult
+  ) => {
+    if (!onAddPlayerToQueue) return;
+    await onAddPlayerToQueue(player, lane, payment);
+    await notifyChanged();
+    if (!isDemoMode) await loadLive();
+  };
+
   return (
     <Card>
-      <CardHeader className="flex flex-row items-start justify-between space-y-0">
-        <div>
+      <CardHeader className="flex flex-row items-start justify-between gap-3 space-y-0">
+        <div className="min-w-0">
           <CardTitle className="flex items-center gap-2 text-base">
             <Users className="h-4 w-4 text-primary" />
             Session players
@@ -466,60 +505,23 @@ export function SessionPlayersPanel({
               : " · check-in available"}
           </p>
         </div>
-        {onClose ? (
-          <Button variant="ghost" size="icon" onClick={onClose}>
-            <X className="h-4 w-4" />
+        <div className="flex shrink-0 items-center gap-2">
+          <Button
+            size="sm"
+            onClick={() => setFindOpen(true)}
+            disabled={queueBusy}
+          >
+            <Search className="mr-1.5 h-3.5 w-3.5" />
+            Find player
           </Button>
-        ) : null}
-      </CardHeader>
-      <CardContent className="space-y-5">
-        <div className="space-y-2">
-          <Label htmlFor="member-search">Add member</Label>
-          <div className="relative">
-            <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
-            <Input
-              id="member-search"
-              className="pl-9"
-              placeholder="Search members…"
-              value={memberQuery}
-              onChange={(e) => setMemberQuery(e.target.value)}
-            />
-          </div>
-          {searchingMembers ? (
-            <p className="text-xs text-muted-foreground">Searching…</p>
-          ) : null}
-          {memberResults.length > 0 ? (
-            <div className="max-h-40 space-y-1 overflow-y-auto rounded-xl border border-border/60 p-2">
-              {memberResults.map((m) => (
-                <button
-                  key={m.id}
-                  type="button"
-                  disabled={busyId === m.id}
-                  onClick={() => void addMember(m)}
-                  className="flex w-full items-center justify-between rounded-lg px-2 py-1.5 text-left text-sm hover:bg-accent"
-                >
-                  <span className="truncate font-medium">{m.full_name}</span>
-                  <span className="text-xs text-muted-foreground">Add</span>
-                </button>
-              ))}
-            </div>
+          {onClose ? (
+            <Button variant="ghost" size="icon" onClick={onClose}>
+              <X className="h-4 w-4" />
+            </Button>
           ) : null}
         </div>
-
-        <PlayerManager
-          branchId={branch?.id}
-          isDemoMode={isDemoMode}
-          demoPlayers={demoPlayers}
-          onDemoPlayersChange={(next) => {
-            setDemoPlayers(next);
-            setDemoPlayersState(next);
-          }}
-          actionLabel="Add to schedule"
-          onSelectPlayer={addPlayer}
-          excludedPlayerIds={excludedPlayerIds}
-          excludedActionLabel="On schedule"
-        />
-
+      </CardHeader>
+      <CardContent>
         {loading ? (
           <div className="flex items-center justify-center py-10 text-muted-foreground">
             <Loader2 className="mr-2 h-5 w-5 animate-spin" />
@@ -527,94 +529,208 @@ export function SessionPlayersPanel({
           </div>
         ) : activeRows.length === 0 ? (
           <p className="rounded-xl border border-dashed border-border/70 px-4 py-8 text-center text-sm text-muted-foreground">
-            No players on this schedule yet. Add members or players above.
+            No players on this schedule yet. Use{" "}
+            <span className="font-medium text-foreground">Find player</span> to
+            add members or walk-ins.
           </p>
         ) : (
-          <div className="space-y-2">
-            {activeRows.map((row) => (
-              <div
-                key={row.id}
-                className="flex flex-col gap-2 rounded-xl border border-border/60 bg-background/40 p-3 sm:flex-row sm:items-center sm:justify-between"
-              >
-                <div className="min-w-0 space-y-1">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <span className="truncate font-medium">{row.full_name}</span>
-                    <Badge variant="outline" className="text-[10px]">
-                      {row.profile_id ? "Member" : "Player"}
-                    </Badge>
-                    <Badge variant={REG_STATUS_VARIANT[row.status]}>
-                      {row.status.replace("_", " ")}
-                    </Badge>
-                    <Badge variant={row.paid ? "success" : "warning"}>
-                      {row.paid ? "Paid" : "Unpaid"}
-                    </Badge>
-                  </div>
-                  <p className="text-xs text-muted-foreground">
-                    {row.gender ?? "—"}
-                    {row.skill_level
-                      ? ` · ${SKILL_LEVEL_LABELS[row.skill_level as SkillLevel] ?? row.skill_level}`
-                      : ""}
-                    {` · ${formatCurrency((row.fee_cents ?? 0) / 100)}`}
-                  </p>
-                </div>
-                <div className="flex flex-wrap gap-2">
-                  {row.status === "registered" ? (
-                    <>
-                      {!row.paid ? (
-                        <Button
-                          size="sm"
-                          variant="outline"
-                          disabled={busyId === row.id}
-                          onClick={() => setPayingRow(row)}
-                        >
-                          <Banknote className="h-3.5 w-3.5" />
-                          Collect payment
-                        </Button>
-                      ) : null}
-                      <Button
-                        size="sm"
-                        variant="default"
-                        disabled={
-                          busyId === row.id ||
-                          !row.paid ||
-                          !canCheckIn(session)
-                        }
-                        title={
-                          !row.paid
-                            ? "Player must pay before check-in"
-                            : !canCheckIn(session)
-                              ? "Check-in opens 10 minutes before start"
-                              : undefined
-                        }
-                        onClick={() => void checkIn(row)}
-                      >
-                        {busyId === row.id ? (
-                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                        ) : (
-                          <Check className="h-3.5 w-3.5" />
-                        )}
-                        Check in
-                      </Button>
-                      <Button
-                        size="sm"
-                        variant="outline"
-                        disabled={busyId === row.id}
-                        onClick={() => void removeRow(row)}
-                      >
-                        Remove
-                      </Button>
-                    </>
-                  ) : (
-                    <span className="text-xs text-muted-foreground">
-                      In queue
-                    </span>
-                  )}
-                </div>
-              </div>
-            ))}
+          <div className="overflow-x-auto rounded-xl border border-border/60">
+            <table className="w-full min-w-[640px] text-left text-sm">
+              <thead>
+                <tr className="border-b border-border/60 bg-muted/30 text-xs text-muted-foreground">
+                  <th className="px-3 py-2 font-medium">Name</th>
+                  <th className="px-3 py-2 font-medium">Type</th>
+                  <th className="px-3 py-2 font-medium text-center">Paid</th>
+                  <th className="px-3 py-2 font-medium text-center">
+                    Checked in
+                  </th>
+                  <th className="px-3 py-2 font-medium text-center">Queue</th>
+                  <th className="px-3 py-2 font-medium text-right">Actions</th>
+                </tr>
+              </thead>
+              <tbody>
+                {activeRows.map((row) => {
+                  const checkedIn = row.status === "checked_in";
+                  const inQueue = Boolean(row.queue_id) && checkedIn;
+                  return (
+                    <tr
+                      key={row.id}
+                      className="border-b border-border/40 last:border-0"
+                    >
+                      <td className="max-w-[12rem] truncate px-3 py-2.5 font-medium">
+                        {row.full_name}
+                      </td>
+                      <td className="px-3 py-2.5">
+                        <Badge variant="outline" className="text-[10px]">
+                          {row.profile_id ? "Member" : "Player"}
+                        </Badge>
+                      </td>
+                      <td className="px-3 py-2.5 text-center">
+                        <StatusIcon ok={row.paid} label={row.paid ? "Paid" : "Unpaid"} />
+                      </td>
+                      <td className="px-3 py-2.5 text-center">
+                        <StatusIcon
+                          ok={checkedIn}
+                          label={checkedIn ? "Yes" : "No"}
+                        />
+                      </td>
+                      <td className="px-3 py-2.5 text-center">
+                        <StatusIcon
+                          ok={inQueue}
+                          label={inQueue ? "Waiting" : "—"}
+                        />
+                      </td>
+                      <td className="px-3 py-2.5">
+                        <div className="flex flex-wrap justify-end gap-1">
+                          {row.status === "registered" ? (
+                            <>
+                              {!row.paid ? (
+                                <Button
+                                  size="sm"
+                                  variant="outline"
+                                  className="h-8"
+                                  disabled={busyId === row.id}
+                                  onClick={() => setPayingRow(row)}
+                                >
+                                  <Banknote className="h-3.5 w-3.5" />
+                                  Pay
+                                </Button>
+                              ) : null}
+                              <Button
+                                size="sm"
+                                className="h-8"
+                                disabled={
+                                  busyId === row.id ||
+                                  !row.paid ||
+                                  !canCheckIn(session)
+                                }
+                                title={
+                                  !row.paid
+                                    ? "Player must pay before check-in"
+                                    : !canCheckIn(session)
+                                      ? "Check-in opens 10 minutes before start"
+                                      : undefined
+                                }
+                                onClick={() => void checkIn(row)}
+                              >
+                                {busyId === row.id ? (
+                                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                                ) : (
+                                  <Check className="h-3.5 w-3.5" />
+                                )}
+                                Check in
+                              </Button>
+                              <Button
+                                size="sm"
+                                variant="ghost"
+                                className="h-8"
+                                disabled={busyId === row.id}
+                                onClick={() => void removeRow(row)}
+                              >
+                                Remove
+                              </Button>
+                            </>
+                          ) : checkedIn && row.queue_id ? (
+                            <Button
+                              size="sm"
+                              variant="outline"
+                              className="h-8"
+                              disabled={busyId === row.id}
+                              onClick={() => void removeFromQueue(row)}
+                            >
+                              {busyId === row.id ? (
+                                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                              ) : null}
+                              Remove from queue
+                            </Button>
+                          ) : (
+                            <span className="text-xs text-muted-foreground">
+                              —
+                            </span>
+                          )}
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
           </div>
         )}
+
+        {queueEnabled ? (
+          <div className="mt-4 flex flex-col gap-3 border-t border-border/60 pt-4 sm:flex-row sm:items-center sm:justify-between">
+            <div className="min-w-0 text-xs text-muted-foreground">
+              {matchmakingActive ? (
+                <p className="font-medium text-emerald-600 dark:text-emerald-400">
+                  Matchmaking active — late check-ins join the queue automatically.
+                </p>
+              ) : session.status !== "open" ? (
+                <p>Session must be open before matchmaking can start.</p>
+              ) : null}
+            </div>
+            <div className="flex shrink-0 justify-end gap-2">
+              {matchmakingActive && onRunMatchmaking ? (
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  disabled={queuePaused || matchmakingBusy || queueBusy}
+                  onClick={() => void onRunMatchmaking()}
+                >
+                  {matchmakingBusy ? (
+                    <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <Wand2 className="mr-1.5 h-3.5 w-3.5" />
+                  )}
+                  Generate matches now
+                </Button>
+              ) : null}
+              {!matchmakingActive && onStartMatchmaking ? (
+                <Button
+                  type="button"
+                  size="sm"
+                  disabled={
+                    queuePaused ||
+                    matchmakingBusy ||
+                    queueBusy ||
+                    session.status !== "open"
+                  }
+                  onClick={() => void onStartMatchmaking()}
+                >
+                  {matchmakingBusy ? (
+                    <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <Wand2 className="mr-1.5 h-3.5 w-3.5" />
+                  )}
+                  Start generating matches
+                </Button>
+              ) : null}
+            </div>
+          </div>
+        ) : null}
       </CardContent>
+
+      <PlayerFindModal
+        open={findOpen}
+        onOpenChange={setFindOpen}
+        branchId={branch?.id}
+        isDemoMode={isDemoMode}
+        demoPlayers={demoPlayers}
+        onDemoPlayersChange={(next) => {
+          setDemoPlayers(next);
+          setDemoPlayersState(next);
+        }}
+        intents={findIntents}
+        matchingStyle={matchingStyle}
+        lanes={lanes}
+        excludedRosterPlayerIds={excludedRosterPlayerIds}
+        excludedQueuePlayerIds={excludedQueuePlayerIds}
+        disabled={queueBusy}
+        onAddMemberToRoster={addMember}
+        onAddPlayerToRoster={addPlayer}
+        onAddPlayerToQueue={handleAddToQueue}
+      />
 
       <OpenPlayPaymentDialog
         open={!!payingRow}
@@ -627,5 +743,24 @@ export function SessionPlayersPanel({
         onConfirm={collectPayment}
       />
     </Card>
+  );
+}
+
+function StatusIcon({ ok, label }: { ok: boolean; label: string }) {
+  return (
+    <span
+      className={cn(
+        "inline-flex items-center justify-center gap-1 text-xs",
+        ok ? "text-emerald-600 dark:text-emerald-400" : "text-muted-foreground"
+      )}
+      title={label}
+    >
+      {ok ? (
+        <CheckCircle2 className="h-4 w-4" aria-hidden />
+      ) : (
+        <Circle className="h-4 w-4 opacity-40" aria-hidden />
+      )}
+      <span className="sr-only">{label}</span>
+    </span>
   );
 }

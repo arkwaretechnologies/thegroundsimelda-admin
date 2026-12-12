@@ -397,6 +397,7 @@ export default function OpenPlaySchedulePage() {
         closed_at: null,
         max_players: maxPlayers,
         matching_style: matchingStyle,
+        matchmaking_active: false,
         style_config: {},
         created_by: null,
         court: null,

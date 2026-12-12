@@ -404,6 +404,22 @@ export async function setQueuePaused(
   if (error) throw error;
 }
 
+export async function startOpenPlayMatchmaking(client: Client, sessionId: string) {
+  const { data, error } = await client.rpc("start_open_play_matchmaking", {
+    p_session_id: sessionId,
+  });
+  if (error) throw error;
+  return (data ?? 0) as number;
+}
+
+export async function tryOpenPlayMatchmaking(client: Client, sessionId: string) {
+  const { data, error } = await client.rpc("try_matchmake", {
+    p_session_id: sessionId,
+  });
+  if (error) throw error;
+  return (data ?? 0) as number;
+}
+
 export async function generateMatch(
   client: Client,
   sessionId: string,
@@ -540,14 +556,9 @@ function mapOpenPlayMatchRow(row: Record<string, unknown>): Match {
 }
 
 export async function startOpenPlayMatch(client: Client, matchId: string) {
-  const { error } = await client
-    .from("open_play_matches")
-    .update({
-      status: "active",
-      started_at: new Date().toISOString(),
-    })
-    .eq("id", matchId)
-    .eq("status", "assigned");
+  const { error } = await client.rpc("start_open_play_match", {
+    p_match_id: matchId,
+  });
   if (error) throw error;
 }
 

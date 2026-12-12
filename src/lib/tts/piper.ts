@@ -1,5 +1,11 @@
 "use client";
 
+import {
+  idbGetVoiceResponse,
+  idbHasVoiceAssets,
+  idbPutVoiceResponse,
+} from "@/lib/tts/piper-voice-storage";
+
 export type PiperVoiceId = "amy_low" | "ryan_high";
 
 export const PIPER_VOICES: Record<
@@ -137,20 +143,31 @@ export function piperVoiceOnnxUrl(modelId: string): string {
   return piperVoiceAssetUrls(modelId).onnx;
 }
 
+function voiceAssetUrlsForId(voiceId?: PiperVoiceId) {
+  const modelId = PIPER_VOICES[voiceId ?? getTtsVoice()].modelId;
+  return piperVoiceAssetUrls(modelId);
+}
+
 export async function hasCachedPiperVoice(
   voiceId?: PiperVoiceId
 ): Promise<boolean> {
-  if (typeof window === "undefined" || typeof caches === "undefined") {
-    return false;
+  if (typeof window === "undefined") return false;
+  const { onnx, json } = voiceAssetUrlsForId(voiceId);
+
+  if (typeof caches !== "undefined") {
+    try {
+      const cache = await caches.open(PIPER_CACHE);
+      const [onnxHit, jsonHit] = await Promise.all([
+        cache.match(onnx),
+        cache.match(json),
+      ]);
+      if (onnxHit && jsonHit) return true;
+    } catch {
+      // fall through to IDB
+    }
   }
-  try {
-    const cache = await caches.open(PIPER_CACHE);
-    const modelId = PIPER_VOICES[voiceId ?? getTtsVoice()].modelId;
-    const hit = await cache.match(piperVoiceOnnxUrl(modelId));
-    return Boolean(hit);
-  } catch {
-    return false;
-  }
+
+  return idbHasVoiceAssets([onnx, json]);
 }
 
 function concatChunks(chunks: Uint8Array[]): Uint8Array {
@@ -202,23 +219,31 @@ async function bufferWithProgress(
 async function fetchThroughCache(url: string): Promise<Response> {
   let cache: Cache | null = null;
   try {
-    cache = await caches.open(PIPER_CACHE);
-    const hit = await cache.match(url);
-    if (hit) return hit;
+    if (typeof caches !== "undefined") {
+      cache = await caches.open(PIPER_CACHE);
+      const hit = await cache.match(url);
+      if (hit) return hit;
+    }
   } catch {
     cache = null;
   }
+
+  const idbHit = await idbGetVoiceResponse(url);
+  if (idbHit?.ok) return idbHit;
 
   const res = await fetch(url);
   if (!res.ok) throw new Error("Could not fetch: " + url);
 
   const buffered = await bufferWithProgress(url, res);
-  if (cache && buffered.ok) {
-    try {
-      await cache.put(url, buffered.clone());
-    } catch {
-      // Quota or opaque response — still usable this session.
+  if (buffered.ok) {
+    if (cache) {
+      try {
+        await cache.put(url, buffered.clone());
+      } catch {
+        // Quota or opaque response — still usable this session.
+      }
     }
+    void idbPutVoiceResponse(url, buffered);
   }
   return buffered;
 }
@@ -291,6 +316,97 @@ export type MatchAnnounceInput = {
 };
 
 let preloadPromise: Promise<void> | null = null;
+
+export type PiperBootPhase = "idle" | "loading" | "ready" | "error";
+
+export type PiperBootState = {
+  phase: PiperBootPhase;
+  progress: number;
+  fromCache: boolean;
+  voiceLabel?: string;
+};
+
+const bootListeners = new Set<(state: PiperBootState) => void>();
+
+let bootState: PiperBootState = {
+  phase: "idle",
+  progress: 0,
+  fromCache: false,
+};
+
+function emitBoot(patch: Partial<PiperBootState>) {
+  bootState = { ...bootState, ...patch };
+  for (const listener of bootListeners) listener(bootState);
+}
+
+export function getPiperBootState(): PiperBootState {
+  return bootState;
+}
+
+export function subscribePiperBoot(
+  listener: (state: PiperBootState) => void
+): () => void {
+  listener(bootState);
+  bootListeners.add(listener);
+  return () => bootListeners.delete(listener);
+}
+
+let backgroundBootPromise: Promise<void> | null = null;
+
+/**
+ * Idempotent TV background warm — updates subscribePiperBoot state.
+ */
+export function startPiperBackgroundBoot(opts?: {
+  /** When true, enable announcements after successful warm (TV kiosk). */
+  enableTtsOnSuccess?: boolean;
+}): Promise<void> {
+  if (typeof window === "undefined") return Promise.resolve();
+
+  if (bootState.phase === "ready" || bootState.phase === "error") {
+    return Promise.resolve();
+  }
+
+  if (backgroundBootPromise) return backgroundBootPromise;
+
+  const voiceKey = getTtsVoice();
+  const voice = PIPER_VOICES[voiceKey];
+
+  backgroundBootPromise = (async () => {
+    emitBoot({
+      phase: "loading",
+      progress: 0.05,
+      voiceLabel: voice.label,
+    });
+
+    try {
+      const cached = await hasCachedPiperVoice(voiceKey);
+      emitBoot({ fromCache: cached, progress: cached ? 0.35 : 0.1 });
+
+      await preloadPiperVoice({
+        onLoading: (label) => emitBoot({ voiceLabel: label }),
+        onProgress: cached
+          ? undefined
+          : (frac) => {
+              emitBoot({ progress: 0.1 + frac * 0.85, fromCache: false });
+            },
+      });
+
+      emitBoot({ phase: "ready", progress: 1, fromCache: cached });
+      if (opts?.enableTtsOnSuccess !== false) {
+        setTtsEnabled(true);
+      }
+    } catch {
+      emitBoot({ phase: "error", progress: 1 });
+      if (opts?.enableTtsOnSuccess !== false) {
+        setTtsEnabled(true);
+      }
+    }
+  })().finally(() => {
+    backgroundBootPromise = null;
+  });
+
+  return backgroundBootPromise;
+}
 
 /**
  * Warm Piper engine + selected voice model without playing audio.
