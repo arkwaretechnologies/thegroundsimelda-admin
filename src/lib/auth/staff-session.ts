@@ -1,6 +1,7 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 import type { Database } from "@/types/database";
 import type { StaffRole } from "@/lib/constants";
+import { parseAdminModules } from "@/lib/permissions";
 import type { Branch, StaffProfile } from "@/types";
 
 type Client = SupabaseClient<Database>;
@@ -73,6 +74,7 @@ export async function loadStaffSessionFromSupabase(
     email,
     full_name: profile.full_name ?? "Staff",
     role: adminRole,
+    admin_modules: parseAdminModules(profile.admin_modules ?? null),
     avatar_url: profile.avatar_url,
     phone: profile.phone,
     is_active: true,

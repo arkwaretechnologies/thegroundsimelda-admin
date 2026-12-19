@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useRef } from "react";
-import { useRouter } from "next/navigation";
+import { usePathname, useRouter } from "next/navigation";
 import { AppSidebar } from "@/components/layout/app-sidebar";
 import { AppHeader } from "@/components/layout/app-header";
 import { useAuthStore, useUIStore } from "@/store";
@@ -10,6 +10,10 @@ import { PageSkeleton } from "@/components/shared/loading-skeletons";
 import { clearDemoCookie } from "@/lib/demo-mode";
 import { ensureSessionVerified } from "@/lib/auth/ensure-session";
 import { toast } from "sonner";
+import {
+  canAccessModule,
+  pathnameToModule,
+} from "@/lib/permissions";
 
 export function DashboardShell({
   children,
@@ -21,7 +25,9 @@ export function DashboardShell({
   subtitle?: string;
 }) {
   const router = useRouter();
+  const pathname = usePathname();
   const staff = useAuthStore((s) => s.staff);
+  const role = useAuthStore((s) => s.role);
   const hasHydrated = useAuthStore((s) => s._hasHydrated);
   const setSession = useAuthStore((s) => s.setSession);
   const clearSession = useAuthStore((s) => s.clearSession);
@@ -114,6 +120,20 @@ export function DashboardShell({
       cancelled = true;
     };
   }, [hasHydrated, staff?.id, router, setSession, clearSession]);
+
+  useEffect(() => {
+    if (!hasHydrated || !staff || !pathname) return;
+  if (pathname.startsWith("/tv/display")) return;
+
+    const routeModule = pathnameToModule(pathname);
+    if (!routeModule) return;
+
+    const adminModules = staff.admin_modules ?? null;
+    if (canAccessModule(role, routeModule, adminModules)) return;
+
+    toast.error("You do not have access to this page");
+    router.replace("/dashboard");
+  }, [hasHydrated, staff, role, pathname, router]);
 
   // Hydrating: show skeleton. Hydrated with no staff: redirect without trapping UI.
   if (!hasHydrated) {

@@ -39,6 +39,9 @@ import {
   updatePlayer,
   type PlayerInput,
 } from "@/services/players";
+import { canPerform } from "@/lib/permissions";
+import { useAuthStore } from "@/store";
+import { formatDate } from "@/lib/utils";
 
 const GENDERS = ["male", "female"] as const;
 type Gender = (typeof GENDERS)[number];
@@ -97,7 +100,8 @@ export function PlayerManager({
   isDemoMode,
   demoPlayers,
   onDemoPlayersChange,
-  actionLabel,
+  variant = "picker",
+  actionLabel = "Add",
   onSelectPlayer,
   disabled,
   excludedPlayerIds,
@@ -107,12 +111,16 @@ export function PlayerManager({
   isDemoMode: boolean;
   demoPlayers: OpenPlayPlayer[];
   onDemoPlayersChange: (players: OpenPlayPlayer[]) => void;
-  actionLabel: string;
-  onSelectPlayer: (player: OpenPlayPlayer) => Promise<void> | void;
+  variant?: "picker" | "directory";
+  actionLabel?: string;
+  onSelectPlayer?: (player: OpenPlayPlayer) => Promise<void> | void;
   disabled?: boolean;
   excludedPlayerIds?: Iterable<string>;
   excludedActionLabel?: string;
 }) {
+  const { role } = useAuthStore();
+  const isDirectory = variant === "directory";
+  const canDelete = canPerform(role, "delete");
   const excludedIds = useMemo(
     () => new Set(excludedPlayerIds ?? []),
     [excludedPlayerIds]
@@ -339,6 +347,7 @@ export function PlayerManager({
   };
 
   const selectPlayer = async (player: OpenPlayPlayer) => {
+    if (!onSelectPlayer) return;
     setBusyId(player.id);
     try {
       await onSelectPlayer(player);
@@ -380,7 +389,13 @@ export function PlayerManager({
         {searching ? (
           <p className="text-xs text-muted-foreground">Searching…</p>
         ) : null}
-        <div className="max-h-72 space-y-1 overflow-y-auto rounded-xl border border-border/60 p-2">
+        <div
+          className={
+            isDirectory
+              ? "space-y-1 rounded-xl border border-border/60 p-2"
+              : "max-h-72 space-y-1 overflow-y-auto rounded-xl border border-border/60 p-2"
+          }
+        >
           {results.length === 0 ? (
             <p className="px-2 py-3 text-center text-xs text-muted-foreground">
               No players found. Create a new player.
@@ -405,45 +420,55 @@ export function PlayerManager({
                     {SKILL_LEVEL_LABELS[player.skill_level as SkillLevel] ??
                       player.skill_level}
                     {player.phone ? ` · ${player.phone}` : ""}
+                    {player.email ? ` · ${player.email}` : ""}
+                    {isDirectory
+                      ? ` · Added ${formatDate(player.created_at)}`
+                      : ""}
                   </p>
                 </div>
                 <div className="flex flex-wrap gap-1">
-                  <Button
-                    size="sm"
-                    variant={excludedIds.has(player.id) ? "outline" : "default"}
-                    disabled={
-                      disabled ||
-                      busyId === player.id ||
-                      excludedIds.has(player.id)
-                    }
-                    onClick={() => void selectPlayer(player)}
-                  >
-                    {busyId === player.id ? (
-                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                    ) : (
-                      <UserPlus className="h-3.5 w-3.5" />
-                    )}
-                    {excludedIds.has(player.id)
-                      ? excludedActionLabel
-                      : actionLabel}
-                  </Button>
+                  {!isDirectory ? (
+                    <Button
+                      size="sm"
+                      variant={
+                        excludedIds.has(player.id) ? "outline" : "default"
+                      }
+                      disabled={
+                        disabled ||
+                        busyId === player.id ||
+                        excludedIds.has(player.id)
+                      }
+                      onClick={() => void selectPlayer(player)}
+                    >
+                      {busyId === player.id ? (
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                      ) : (
+                        <UserPlus className="h-3.5 w-3.5" />
+                      )}
+                      {excludedIds.has(player.id)
+                        ? excludedActionLabel
+                        : actionLabel}
+                    </Button>
+                  ) : null}
                   <Button
                     size="sm"
                     variant="outline"
-                    disabled={busyId === player.id}
+                    disabled={busyId === player.id || disabled}
                     onClick={() => openEdit(player)}
                   >
                     <Pencil className="h-3.5 w-3.5" />
                     Edit
                   </Button>
-                  <Button
-                    size="sm"
-                    variant="ghost"
-                    disabled={busyId === player.id}
-                    onClick={() => void removePlayer(player)}
-                  >
-                    <Trash2 className="h-3.5 w-3.5 text-destructive" />
-                  </Button>
+                  {canDelete ? (
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      disabled={busyId === player.id || disabled}
+                      onClick={() => void removePlayer(player)}
+                    >
+                      <Trash2 className="h-3.5 w-3.5 text-destructive" />
+                    </Button>
+                  ) : null}
                 </div>
               </div>
             ))

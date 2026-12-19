@@ -31,9 +31,10 @@ import {
   ChevronLeft,
   ChevronRight,
   LogOut,
+  UserRound,
 } from "lucide-react";
 import { cn, getInitials } from "@/lib/utils";
-import { NAV_ITEMS, HIDDEN_NAV_MODULES, canAccessModule } from "@/lib/permissions";
+import { NAV_ITEMS, shouldShowNavItem } from "@/lib/permissions";
 import { ROLE_LABELS } from "@/lib/constants";
 import { useAuthStore, useUIStore } from "@/store";
 import { Avatar, AvatarFallback } from "@/components/ui/avatar";
@@ -48,6 +49,7 @@ const ICONS = {
   BadgeCheck,
   CreditCard,
   UserCheck,
+  UserRound,
   Map,
   CalendarDays,
   CalendarClock,
@@ -82,9 +84,10 @@ export function AppSidebar() {
   const { sidebarCollapsed, toggleSidebar, mobileSidebarOpen, setMobileSidebarOpen } =
     useUIStore();
 
-  const items = NAV_ITEMS.filter(
-    (item) =>
-      !HIDDEN_NAV_MODULES.has(item.module) && canAccessModule(role, item.module)
+  const adminModules = staff?.admin_modules ?? null;
+
+  const items = NAV_ITEMS.filter((item) =>
+    shouldShowNavItem(item.module, role, adminModules)
   );
 
   const logout = () => {

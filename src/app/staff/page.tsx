@@ -1,14 +1,15 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import type { ColumnDef } from "@tanstack/react-table";
 import { motion } from "framer-motion";
 import { toast } from "sonner";
-import { Shield, Plus, History, MapPin, Loader2 } from "lucide-react";
+import { Shield, Plus, History, MapPin, Loader2, KeyRound } from "lucide-react";
 import { DashboardShell } from "@/components/layout/dashboard-shell";
 import { PageHeader } from "@/components/shared/page-header";
 import { DataTable } from "@/components/shared/data-table";
 import { AddStaffDialog } from "@/components/staff/add-staff-dialog";
+import { StaffPermissionsDialog } from "@/components/staff/staff-permissions-dialog";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -16,6 +17,7 @@ import { Avatar, AvatarFallback } from "@/components/ui/avatar";
 import { DEMO_AUDIT, DEMO_STAFF_LIST } from "@/lib/demo-data";
 import { formatDateTime, getInitials } from "@/lib/utils";
 import { ROLE_LABELS, type StaffRole } from "@/lib/constants";
+import { resetSessionVerification } from "@/lib/auth/ensure-session";
 import { useAuthStore } from "@/store";
 import type { StaffProfile } from "@/types";
 
@@ -27,62 +29,16 @@ const ROLE_VARIANT: Record<StaffRole, "default" | "secondary" | "success" | "war
   coach: "outline",
 };
 
-const columns: ColumnDef<StaffProfile, unknown>[] = [
-  {
-    id: "name",
-    header: "Staff Member",
-    accessorFn: (row) => row.full_name,
-    cell: ({ row }) => {
-      const s = row.original;
-      return (
-        <div className="flex items-center gap-3">
-          <Avatar className="h-9 w-9">
-            <AvatarFallback>{getInitials(s.full_name)}</AvatarFallback>
-          </Avatar>
-          <div>
-            <p className="font-medium">{s.full_name}</p>
-            <p className="text-xs text-muted-foreground">{s.email || "—"}</p>
-          </div>
-        </div>
-      );
-    },
-  },
-  {
-    accessorKey: "role",
-    header: "Role",
-    cell: ({ row }) => (
-      <Badge variant={ROLE_VARIANT[row.original.role]}>{ROLE_LABELS[row.original.role]}</Badge>
-    ),
-  },
-  {
-    accessorKey: "phone",
-    header: "Phone",
-    cell: ({ row }) => (
-      <span className="text-muted-foreground">{row.original.phone ?? "—"}</span>
-    ),
-  },
-  {
-    accessorKey: "last_login_at",
-    header: "Last Login",
-    cell: ({ row }) =>
-      row.original.last_login_at ? formatDateTime(row.original.last_login_at) : "Never",
-  },
-  {
-    accessorKey: "is_active",
-    header: "Status",
-    cell: ({ row }) => (
-      <Badge variant={row.original.is_active ? "success" : "secondary"}>
-        {row.original.is_active ? "Active" : "Suspended"}
-      </Badge>
-    ),
-  },
-];
-
 export default function StaffPage() {
-  const { isDemoMode, branch, role } = useAuthStore();
+  const { isDemoMode, branch, role, staff: currentStaff, setSession } =
+    useAuthStore();
   const [staff, setStaff] = useState<StaffProfile[]>([]);
   const [loading, setLoading] = useState(true);
   const [dialogOpen, setDialogOpen] = useState(false);
+  const [permissionsOpen, setPermissionsOpen] = useState(false);
+  const [permissionsStaff, setPermissionsStaff] = useState<StaffProfile | null>(
+    null
+  );
 
   const loadStaff = useCallback(async () => {
     setLoading(true);
@@ -111,6 +67,96 @@ export default function StaffPage() {
   }, [loadStaff]);
 
   const canManageStaff = role === "super_admin" || role === "manager";
+
+  const columns: ColumnDef<StaffProfile, unknown>[] = useMemo(
+    () => [
+      {
+        id: "name",
+        header: "Staff Member",
+        accessorFn: (row) => row.full_name,
+        cell: ({ row }) => {
+          const s = row.original;
+          return (
+            <div className="flex items-center gap-3">
+              <Avatar className="h-9 w-9">
+                <AvatarFallback>{getInitials(s.full_name)}</AvatarFallback>
+              </Avatar>
+              <div>
+                <p className="font-medium">{s.full_name}</p>
+                <p className="text-xs text-muted-foreground">{s.email || "—"}</p>
+              </div>
+            </div>
+          );
+        },
+      },
+      {
+        accessorKey: "role",
+        header: "Role",
+        cell: ({ row }) => (
+          <Badge variant={ROLE_VARIANT[row.original.role]}>
+            {ROLE_LABELS[row.original.role]}
+          </Badge>
+        ),
+      },
+      {
+        id: "access",
+        header: "Page access",
+        cell: ({ row }) => (
+          <Badge variant="outline" className="text-[10px]">
+            {row.original.admin_modules == null
+              ? "Role default"
+              : "Custom"}
+          </Badge>
+        ),
+      },
+      {
+        accessorKey: "phone",
+        header: "Phone",
+        cell: ({ row }) => (
+          <span className="text-muted-foreground">{row.original.phone ?? "—"}</span>
+        ),
+      },
+      {
+        accessorKey: "last_login_at",
+        header: "Last Login",
+        cell: ({ row }) =>
+          row.original.last_login_at
+            ? formatDateTime(row.original.last_login_at)
+            : "Never",
+      },
+      {
+        accessorKey: "is_active",
+        header: "Status",
+        cell: ({ row }) => (
+          <Badge variant={row.original.is_active ? "success" : "secondary"}>
+            {row.original.is_active ? "Active" : "Suspended"}
+          </Badge>
+        ),
+      },
+      ...(canManageStaff
+        ? [
+            {
+              id: "actions",
+              header: "",
+              cell: ({ row }: { row: { original: StaffProfile } }) => (
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={() => {
+                    setPermissionsStaff(row.original);
+                    setPermissionsOpen(true);
+                  }}
+                >
+                  <KeyRound className="h-3.5 w-3.5" />
+                  Permissions
+                </Button>
+              ),
+            } as ColumnDef<StaffProfile, unknown>,
+          ]
+        : []),
+    ],
+    [canManageStaff]
+  );
 
   return (
     <DashboardShell>
@@ -156,6 +202,32 @@ export default function StaffPage() {
         actorRole={role}
         isDemoMode={isDemoMode}
         onCreated={(member) => setStaff((prev) => [...prev, member])}
+      />
+
+      <StaffPermissionsDialog
+        open={permissionsOpen}
+        onOpenChange={(open) => {
+          setPermissionsOpen(open);
+          if (!open) setPermissionsStaff(null);
+        }}
+        staffMember={permissionsStaff}
+        actorId={currentStaff?.id}
+        actorRole={role}
+        actorModules={currentStaff?.admin_modules ?? null}
+        isDemoMode={isDemoMode}
+        onSaved={(updated) => {
+          setStaff((prev) =>
+            prev.map((s) => (s.id === updated.id ? updated : s))
+          );
+          if (currentStaff?.id === updated.id) {
+            resetSessionVerification();
+            setSession({
+              staff: { ...currentStaff, ...updated },
+              branch: branch ?? currentStaff.branch ?? null,
+              isDemoMode,
+            });
+          }
+        }}
       />
 
       <Card className="mt-6">

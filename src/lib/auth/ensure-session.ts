@@ -1,7 +1,7 @@
 import { loadStaffSessionFromSupabase } from "@/lib/auth/staff-session";
 import type { Branch, StaffProfile } from "@/types";
 
-const VERIFY_INTERVAL_MS = 5 * 60 * 1000;
+const VERIFY_INTERVAL_MS = 60 * 1000;
 
 let lastVerifiedAt = 0;
 let inflight: Promise<"ok" | "unauthorized" | "error"> | null = null;

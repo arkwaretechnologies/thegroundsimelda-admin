@@ -1,42 +1,9 @@
 import { NextResponse } from "next/server";
 import type { StaffRole } from "@/lib/constants";
-import { requireStaffApiActor } from "@/lib/auth/require-staff-api";
+import { requireStaffManager } from "@/lib/auth/require-staff-manager";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { mapProfileToStaff } from "@/services/staff";
 import { staffMemberSchema } from "@/lib/validations";
-
-type StaffManagerGate =
-  | { error: NextResponse }
-  | {
-      actor: {
-        admin_role: StaffRole;
-        role: "member" | "staff" | "admin";
-        branch_id: string | null;
-        status: string;
-      };
-      userId: string;
-    };
-
-async function requireStaffManager(): Promise<StaffManagerGate> {
-  const gate = await requireStaffApiActor({
-    allowRoles: ["super_admin", "manager"],
-  });
-  if ("error" in gate) {
-    return { error: gate.error as NextResponse };
-  }
-
-  const adminRole = gate.profile.admin_role as StaffRole;
-  if (!["super_admin", "manager"].includes(adminRole)) {
-    return {
-      error: NextResponse.json(
-        { error: "Only Super Admin or Manager can manage staff" },
-        { status: 403 }
-      ),
-    };
-  }
-
-  return { actor: gate.profile, userId: gate.user.id };
-}
 
 function profileRoleForAdminRole(adminRole: StaffRole): "staff" | "admin" {
   return adminRole === "super_admin" ? "admin" : "staff";

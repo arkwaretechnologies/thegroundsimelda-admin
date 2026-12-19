@@ -9,6 +9,7 @@ import type {
   TxStatus,
   WalletTxType,
 } from "@/lib/constants";
+import type { ModuleKey } from "@/lib/permissions";
 
 export type UUID = string;
 
@@ -32,6 +33,8 @@ export interface StaffProfile {
   email: string;
   full_name: string;
   role: StaffRole;
+  /** When set, replaces role default page access in the admin app. */
+  admin_modules: ModuleKey[] | null;
   avatar_url: string | null;
   phone: string | null;
   is_active: boolean;

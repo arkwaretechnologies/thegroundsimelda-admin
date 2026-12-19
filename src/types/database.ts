@@ -309,6 +309,14 @@ export type Database = {
           logo_url: string | null
           match_duration_mins: number
           match_rules: Json
+          membership_active_cap: number | null
+          membership_initial_cents: number
+          membership_monthly_plan_id: string | null
+          membership_offer_enabled: boolean
+          membership_open_play_per_day: number
+          membership_perks: Json
+          membership_renewal_cents: number
+          membership_shop_discount_percent: number
           open_play_group_size: number
           operating_hours: Json
           payment_methods: string[]
@@ -330,6 +338,14 @@ export type Database = {
           logo_url?: string | null
           match_duration_mins?: number
           match_rules?: Json
+          membership_active_cap?: number | null
+          membership_initial_cents?: number
+          membership_monthly_plan_id?: string | null
+          membership_offer_enabled?: boolean
+          membership_open_play_per_day?: number
+          membership_perks?: Json
+          membership_renewal_cents?: number
+          membership_shop_discount_percent?: number
           open_play_group_size?: number
           operating_hours?: Json
           payment_methods?: string[]
@@ -351,6 +367,14 @@ export type Database = {
           logo_url?: string | null
           match_duration_mins?: number
           match_rules?: Json
+          membership_active_cap?: number | null
+          membership_initial_cents?: number
+          membership_monthly_plan_id?: string | null
+          membership_offer_enabled?: boolean
+          membership_open_play_per_day?: number
+          membership_perks?: Json
+          membership_renewal_cents?: number
+          membership_shop_discount_percent?: number
           open_play_group_size?: number
           operating_hours?: Json
           payment_methods?: string[]
@@ -1372,6 +1396,7 @@ export type Database = {
       profiles: {
         Row: {
           address: string | null
+          admin_modules: string[] | null
           admin_role: Database["public"]["Enums"]["admin_staff_role"] | null
           avatar_url: string | null
           branch_id: string | null
@@ -1393,6 +1418,7 @@ export type Database = {
         }
         Insert: {
           address?: string | null
+          admin_modules?: string[] | null
           admin_role?: Database["public"]["Enums"]["admin_staff_role"] | null
           avatar_url?: string | null
           branch_id?: string | null
@@ -1414,6 +1440,7 @@ export type Database = {
         }
         Update: {
           address?: string | null
+          admin_modules?: string[] | null
           admin_role?: Database["public"]["Enums"]["admin_staff_role"] | null
           avatar_url?: string | null
           branch_id?: string | null
@@ -3244,6 +3271,45 @@ export type Database = {
       }
       purchase_membership: {
         Args: { p_plan_id: string }
+        Returns: {
+          branch_id: string
+          created_at: string
+          ends_at: string
+          id: string
+          plan_id: string
+          profile_id: string
+          starts_at: string
+          status: Database["public"]["Enums"]["membership_status"]
+        }
+        SetofOptions: {
+          from: "*"
+          to: "memberships"
+          isOneToOne: true
+          isSetofReturn: false
+        }
+      }
+      membership_offer_price_cents: {
+        Args: { p_profile_id: string; p_branch_id: string }
+        Returns: number
+      }
+      membership_slot_status: {
+        Args: { p_branch_id: string }
+        Returns: Json
+      }
+      membership_active_count: {
+        Args: { p_branch_id: string }
+        Returns: number
+      }
+      staff_activate_membership: {
+        Args: {
+          p_profile_id: string
+          p_plan_id: string
+          p_payment_mode: string
+          p_payment_method?: Database["public"]["Enums"]["walk_in_payment_method"]
+          p_amount_tendered_cents?: number
+          p_bypass_cap?: boolean
+          p_notes?: string
+        }
         Returns: {
           branch_id: string
           created_at: string

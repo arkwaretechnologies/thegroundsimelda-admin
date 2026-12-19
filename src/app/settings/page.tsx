@@ -23,6 +23,7 @@ import { DashboardShell } from "@/components/layout/dashboard-shell";
 import { PageHeader } from "@/components/shared/page-header";
 import { BranchSelect } from "@/components/shared/branch-select";
 import { BranchPricingPanel } from "@/components/settings/branch-pricing-panel";
+import { MembershipOfferPanel } from "@/components/settings/membership-offer-panel";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -572,6 +573,7 @@ export default function SettingsPage() {
             </CardContent>
           </Card>
           <BranchPricingPanel />
+          <MembershipOfferPanel />
         </TabsContent>
 
         <TabsContent value="courts">

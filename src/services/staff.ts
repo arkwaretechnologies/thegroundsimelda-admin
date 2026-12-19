@@ -1,6 +1,7 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 import type { Database } from "@/types/database";
 import type { StaffRole } from "@/lib/constants";
+import { parseAdminModules } from "@/lib/permissions";
 import type { StaffProfile } from "@/types";
 
 type Client = SupabaseClient<Database>;
@@ -18,6 +19,7 @@ export function mapProfileToStaff(
     email,
     full_name: row.full_name ?? "Staff",
     role: adminRole as StaffRole,
+    admin_modules: parseAdminModules(row.admin_modules ?? null),
     avatar_url: row.avatar_url,
     phone: row.phone,
     is_active: (row.status ?? "active") === "active",

@@ -3,6 +3,7 @@ import type { StaffRole } from "@/lib/constants";
 export type ModuleKey =
   | "dashboard"
   | "members"
+  | "players"
   | "memberships"
   | "wallet"
   | "rfid"
@@ -37,6 +38,7 @@ export type PermissionAction =
 const ALL_MODULES: ModuleKey[] = [
   "dashboard",
   "members",
+  "players",
   "memberships",
   "wallet",
   "rfid",
@@ -65,6 +67,7 @@ const ROLE_MODULES: Record<StaffRole, ModuleKey[]> = {
   manager: [
     "dashboard",
     "members",
+    "players",
     "memberships",
     "wallet",
     "rfid",
@@ -90,6 +93,7 @@ const ROLE_MODULES: Record<StaffRole, ModuleKey[]> = {
   cashier: [
     "dashboard",
     "members",
+    "players",
     "memberships",
     "wallet",
     "inventory",
@@ -101,6 +105,8 @@ const ROLE_MODULES: Record<StaffRole, ModuleKey[]> = {
   receptionist: [
     "dashboard",
     "members",
+    "players",
+    "memberships",
     "rfid",
     "attendance",
     "reservations",
@@ -112,6 +118,7 @@ const ROLE_MODULES: Record<StaffRole, ModuleKey[]> = {
   coach: [
     "dashboard",
     "members",
+    "players",
     "attendance",
     "courts",
     "matches",
@@ -129,10 +136,120 @@ const ROLE_ACTIONS: Record<StaffRole, PermissionAction[]> = {
   coach: ["view", "create", "edit"],
 };
 
-export function canAccessModule(role: StaffRole | null | undefined, module: ModuleKey) {
-  if (!role) return false;
-  return ROLE_MODULES[role]?.includes(module) ?? false;
+const MODULE_KEY_SET = new Set<ModuleKey>(ALL_MODULES);
+
+export function isModuleKey(value: string): value is ModuleKey {
+  return MODULE_KEY_SET.has(value as ModuleKey);
 }
+
+export function parseAdminModules(
+  raw: string[] | null | undefined
+): ModuleKey[] | null {
+  if (raw == null) return null;
+  const seen = new Set<ModuleKey>();
+  for (const item of raw) {
+    if (isModuleKey(item)) seen.add(item);
+  }
+  return [...seen];
+}
+
+export function getDefaultModulesForRole(
+  role: StaffRole | null | undefined
+): ModuleKey[] {
+  if (!role) return ["dashboard"];
+  return [...(ROLE_MODULES[role] ?? ["dashboard"])];
+}
+
+export function normalizeModuleAllowList(modules: ModuleKey[]): ModuleKey[] {
+  const set = new Set<ModuleKey>(modules.filter((m) => isModuleKey(m)));
+  set.add("dashboard");
+  return ALL_MODULES.filter((m) => set.has(m));
+}
+
+export function getEffectiveModules(
+  role: StaffRole | null | undefined,
+  adminModules: ModuleKey[] | null | undefined
+): ModuleKey[] {
+  if (adminModules == null) {
+    return getDefaultModulesForRole(role);
+  }
+  return normalizeModuleAllowList(adminModules);
+}
+
+export function canAccessModule(
+  role: StaffRole | null | undefined,
+  module: ModuleKey,
+  adminModules?: ModuleKey[] | null
+) {
+  return getEffectiveModules(role, adminModules ?? null).includes(module);
+}
+
+export function shouldShowNavItem(
+  module: ModuleKey,
+  role: StaffRole | null | undefined,
+  adminModules: ModuleKey[] | null | undefined
+): boolean {
+  if (!canAccessModule(role, module, adminModules)) return false;
+  if (!HIDDEN_NAV_MODULES.has(module)) return true;
+  // Hidden-from-default-nav pages only appear when explicitly allowed on a custom list
+  return adminModules != null && adminModules.includes(module);
+}
+
+export function pathnameToModule(pathname: string): ModuleKey | null {
+  const sorted = [...NAV_ITEMS].sort((a, b) => b.href.length - a.href.length);
+  for (const item of sorted) {
+    if (
+      pathname === item.href ||
+      pathname.startsWith(`${item.href}/`)
+    ) {
+      return item.module;
+    }
+  }
+  if (pathname.startsWith("/tournaments/")) return "tournaments";
+  if (pathname.startsWith("/tv/display")) return "tv";
+  return null;
+}
+
+export type ModuleNavOption = {
+  module: ModuleKey;
+  title: string;
+  group: (typeof NAV_ITEMS)[number]["group"];
+};
+
+/** One checklist row per module (deduped); prefer first nav label per module. */
+export function getModuleNavOptions(): ModuleNavOption[] {
+  const byModule = new Map<ModuleKey, ModuleNavOption>();
+  for (const item of NAV_ITEMS) {
+    if (!byModule.has(item.module)) {
+      byModule.set(item.module, {
+        module: item.module,
+        title: item.title,
+        group: item.group,
+      });
+    }
+  }
+  for (const key of ALL_MODULES) {
+    if (!byModule.has(key)) {
+      byModule.set(key, {
+        module: key,
+        title: key,
+        group: "system",
+      });
+    }
+  }
+  return ALL_MODULES.map((m) => byModule.get(m)!);
+}
+
+export const MODULE_GROUP_LABELS: Record<
+  ModuleNavOption["group"],
+  string
+> = {
+  overview: "Overview",
+  operations: "Operations",
+  engagement: "Engagement",
+  commerce: "Commerce",
+  system: "System",
+};
 
 export function canPerform(
   role: StaffRole | null | undefined,
@@ -142,9 +259,11 @@ export function canPerform(
   return ROLE_ACTIONS[role]?.includes(action) ?? false;
 }
 
-export function getAccessibleModules(role: StaffRole | null | undefined): ModuleKey[] {
-  if (!role) return [];
-  return ROLE_MODULES[role] ?? [];
+export function getAccessibleModules(
+  role: StaffRole | null | undefined,
+  adminModules?: ModuleKey[] | null
+): ModuleKey[] {
+  return getEffectiveModules(role, adminModules ?? null);
 }
 
 /** Temporarily hidden from sidebar navigation. */
@@ -155,7 +274,6 @@ export const HIDDEN_NAV_MODULES: ReadonlySet<ModuleKey> = new Set([
   "rankings",
   "promotions",
   "notifications",
-  "wallet",
 ]);
 
 export const NAV_ITEMS: {
@@ -172,6 +290,7 @@ export const NAV_ITEMS: {
   { title: "Memberships", href: "/memberships", module: "memberships", icon: "BadgeCheck", group: "operations" },
   { title: "RFID", href: "/rfid", module: "rfid", icon: "CreditCard", group: "operations" },
   { title: "Attendance", href: "/attendance", module: "attendance", icon: "UserCheck", group: "operations" },
+  { title: "Players", href: "/players", module: "players", icon: "UserRound", group: "operations" },
   { title: "Courts", href: "/courts", module: "courts", icon: "Map", group: "operations" },
   { title: "Reservations", href: "/reservations", module: "reservations", icon: "CalendarDays", group: "operations" },
   { title: "Open Play Queue", href: "/queue", module: "queue", icon: "ListOrdered", group: "operations" },

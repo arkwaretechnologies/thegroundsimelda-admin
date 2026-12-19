@@ -28,7 +28,7 @@ export async function requireStaffApiActor(options?: {
 
   const { data: profile, error: profileError } = await supabase
     .from("profiles")
-    .select("admin_role, role, branch_id, status")
+    .select("admin_role, role, branch_id, status, admin_modules")
     .eq("id", user.id)
     .single();
 

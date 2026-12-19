@@ -88,6 +88,7 @@ export function AddStaffDialog({
           id,
           auth_user_id: id,
           branch_id: branchId,
+          admin_modules: null,
           email: form.email.trim(),
           full_name: form.full_name.trim(),
           role: form.admin_role,
