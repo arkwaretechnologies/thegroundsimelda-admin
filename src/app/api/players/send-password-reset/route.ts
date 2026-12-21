@@ -1,10 +1,11 @@
 import { NextResponse } from "next/server";
 import { requireStaffApiActor } from "@/lib/auth/require-staff-api";
-import {
-  getMemberAppUrl,
-  memberCreatePasswordRedirect,
-} from "@/lib/member-app-url";
+import { getMemberAppUrl } from "@/lib/member-app-url";
 import { createAdminClient } from "@/lib/supabase/admin";
+import {
+  buildPasswordResetEmail,
+  sendResendEmail,
+} from "@/lib/email/resend";
 
 type Body = {
   email: string;
@@ -29,16 +30,57 @@ export async function POST(request: Request) {
     );
   }
 
-  const memberAppUrl = getMemberAppUrl(new URL(request.url).origin);
-  const redirectTo = memberCreatePasswordRedirect(memberAppUrl);
+  if (!process.env.RESEND_API_KEY?.trim()) {
+    return NextResponse.json(
+      { error: "Email service is not configured" },
+      { status: 500 }
+    );
+  }
+
+  const siteUrl = getMemberAppUrl(new URL(request.url).origin).replace(
+    /\/+$/,
+    ""
+  );
   const admin = createAdminClient();
 
-  const { error } = await admin.auth.resetPasswordForEmail(email, {
-    redirectTo,
+  const { data, error } = await admin.auth.admin.generateLink({
+    type: "recovery",
+    email,
+    options: {
+      redirectTo: `${siteUrl}/auth/callback?next=/reset-password`,
+    },
   });
 
-  if (error) {
-    return NextResponse.json({ error: error.message }, { status: 400 });
+  if (error || !data?.properties) {
+    return NextResponse.json(
+      { error: error?.message ?? "Could not generate password reset link" },
+      { status: 400 }
+    );
+  }
+
+  const hashedToken = data.properties.hashed_token;
+  const resetUrl = hashedToken
+    ? `${siteUrl}/auth/callback?token_hash=${encodeURIComponent(hashedToken)}&type=recovery&next=${encodeURIComponent("/reset-password")}`
+    : data.properties.action_link;
+
+  if (!resetUrl) {
+    return NextResponse.json(
+      { error: "Could not generate password reset link" },
+      { status: 400 }
+    );
+  }
+
+  const template = buildPasswordResetEmail({ resetUrl, siteUrl });
+
+  try {
+    await sendResendEmail({
+      to: email,
+      ...template,
+    });
+  } catch (err) {
+    const message =
+      err instanceof Error ? err.message : "Could not send reset email";
+    return NextResponse.json({ error: message }, { status: 500 });
   }
 
   return NextResponse.json({ sent: true });

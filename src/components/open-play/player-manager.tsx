@@ -9,6 +9,7 @@ import {
   Mail,
   Pencil,
   Plus,
+  RotateCcw,
   Search,
   Sparkles,
   Trash2,
@@ -33,6 +34,8 @@ import type { OpenPlayPlayer } from "@/types";
 import {
   createPlayer,
   deletePlayer,
+  restorePlayer,
+  searchDeletedPlayers,
   searchPlayers,
   updatePlayer,
 } from "@/services/players";
@@ -92,6 +95,7 @@ export function PlayerManager({
   const { role, staff } = useAuthStore();
   const adminModules = staff?.admin_modules ?? null;
   const isDirectory = variant === "directory";
+  const isSuperAdmin = role === "super_admin";
   const canDelete = canPerform(role, "delete");
   const canAssignKeychain = canAssignPlayerKeychain(role);
   const canActivateMembership =
@@ -105,6 +109,8 @@ export function PlayerManager({
     [excludedPlayerIds]
   );
   const [query, setQuery] = useState("");
+  const [viewMode, setViewMode] = useState<"active" | "deleted">("active");
+  const showingDeleted = isDirectory && isSuperAdmin && viewMode === "deleted";
   const [results, setResults] = useState<OpenPlayPlayer[]>([]);
   const [total, setTotal] = useState(0);
   const [page, setPage] = useState(1);
@@ -121,6 +127,8 @@ export function PlayerManager({
   const [keychainPlayer, setKeychainPlayer] = useState<OpenPlayPlayer | null>(
     null
   );
+  const [deleteTarget, setDeleteTarget] = useState<OpenPlayPlayer | null>(null);
+  const [deleteConfirmText, setDeleteConfirmText] = useState("");
   const [saving, setSaving] = useState(false);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [membershipOpen, setMembershipOpen] = useState(false);
@@ -159,10 +167,15 @@ export function PlayerManager({
 
   useEffect(() => {
     setPage(1);
-  }, [query, pageSize]);
+  }, [query, pageSize, viewMode]);
 
   useEffect(() => {
     if (isDemoMode) {
+      if (showingDeleted) {
+        setTotal(0);
+        setResults([]);
+        return;
+      }
       const pages = Math.max(1, Math.ceil(filteredDemo.length / pageSize));
       if (page > pages) {
         setPage(pages);
@@ -188,10 +201,15 @@ export function PlayerManager({
         try {
           const { createClient } = await import("@/lib/supabase/client");
           const supabase = createClient();
-          const result = await searchPlayers(supabase, branchId, query, {
-            page,
-            pageSize,
-          });
+          const result = showingDeleted
+            ? await searchDeletedPlayers(supabase, branchId, query, {
+                page,
+                pageSize,
+              })
+            : await searchPlayers(supabase, branchId, query, {
+                page,
+                pageSize,
+              });
           if (!cancelled && seq === searchSeq.current) {
             setResults(result.players);
             setTotal(result.total);
@@ -213,7 +231,16 @@ export function PlayerManager({
       cancelled = true;
       window.clearTimeout(handle);
     };
-  }, [isDemoMode, branchId, query, page, pageSize, filteredDemo, listVersion]);
+  }, [
+    isDemoMode,
+    branchId,
+    query,
+    page,
+    pageSize,
+    filteredDemo,
+    listVersion,
+    showingDeleted,
+  ]);
 
   useEffect(() => {
     if (!canActivateMembership || !branchId || isDemoMode) {
@@ -455,6 +482,24 @@ export function PlayerManager({
     }
   };
 
+  const handleRestorePlayer = async (player: OpenPlayPlayer) => {
+    setBusyId(player.id);
+    try {
+      const { createClient } = await import("@/lib/supabase/client");
+      const supabase = createClient();
+      await restorePlayer(supabase, player.id);
+      removeFromResults(player.id);
+      toast.success("Player restored");
+      reloadList();
+    } catch (err) {
+      const message =
+        err instanceof Error ? err.message : "Failed to restore player";
+      toast.error(message);
+    } finally {
+      setBusyId(null);
+    }
+  };
+
   const selectPlayer = async (player: OpenPlayPlayer) => {
     if (!onSelectPlayer) return;
     setBusyId(player.id);
@@ -468,10 +513,38 @@ export function PlayerManager({
   return (
     <div className="space-y-4">
       <div className="space-y-2">
-        <Label htmlFor="player-search" className="flex items-center gap-1.5">
-          <Users className="h-3.5 w-3.5" />
-          Players
-        </Label>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <Label htmlFor="player-search" className="flex items-center gap-1.5">
+            <Users className="h-3.5 w-3.5" />
+            Players
+          </Label>
+          {isDirectory && isSuperAdmin ? (
+            <div className="inline-flex rounded-xl bg-muted/60 p-0.5 text-xs">
+              <button
+                type="button"
+                onClick={() => setViewMode("active")}
+                className={`rounded-lg px-2.5 py-1 font-medium transition-colors ${
+                  viewMode === "active"
+                    ? "bg-background text-foreground shadow-sm"
+                    : "text-muted-foreground hover:text-foreground"
+                }`}
+              >
+                Active
+              </button>
+              <button
+                type="button"
+                onClick={() => setViewMode("deleted")}
+                className={`rounded-lg px-2.5 py-1 font-medium transition-colors ${
+                  viewMode === "deleted"
+                    ? "bg-background text-foreground shadow-sm"
+                    : "text-muted-foreground hover:text-foreground"
+                }`}
+              >
+                Deleted
+              </button>
+            </div>
+          ) : null}
+        </div>
         <div className="flex items-center gap-3">
           <div className="relative min-w-0 flex-1">
             <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
@@ -507,7 +580,9 @@ export function PlayerManager({
         >
           {results.length === 0 ? (
             <p className="px-2 py-3 text-center text-xs text-muted-foreground">
-              No players found. Create a new player.
+              {showingDeleted
+                ? "No deleted players."
+                : "No players found. Create a new player."}
             </p>
           ) : (
             results.map((player) => (
@@ -535,11 +610,29 @@ export function PlayerManager({
                   <p className="text-xs text-muted-foreground">
                     {playerListMetaLine(player)}
                     {isDirectory
-                      ? ` · Added ${formatDate(player.created_at)}`
+                      ? showingDeleted && player.deleted_at
+                        ? ` · Deleted ${formatDate(player.deleted_at)}`
+                        : ` · Added ${formatDate(player.created_at)}`
                       : ""}
                   </p>
                 </div>
                 <div className="flex flex-wrap gap-1">
+                  {showingDeleted ? (
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      disabled={busyId === player.id || disabled}
+                      onClick={() => void handleRestorePlayer(player)}
+                    >
+                      {busyId === player.id ? (
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                      ) : (
+                        <RotateCcw className="h-3.5 w-3.5" />
+                      )}
+                      Restore
+                    </Button>
+                  ) : (
+                  <>
                   {!isDirectory ? (
                     <Button
                       size="sm"
@@ -628,11 +721,16 @@ export function PlayerManager({
                       size="sm"
                       variant="ghost"
                       disabled={busyId === player.id || disabled}
-                      onClick={() => void removePlayer(player)}
+                      onClick={() => {
+                        setDeleteTarget(player);
+                        setDeleteConfirmText("");
+                      }}
                     >
                       <Trash2 className="h-3.5 w-3.5 text-destructive" />
                     </Button>
                   ) : null}
+                  </>
+                  )}
                 </div>
               </div>
             ))
@@ -781,6 +879,77 @@ export function PlayerManager({
           setMembershipStatusVersion((v) => v + 1);
         }}
       />
+
+      <Dialog
+        open={!!deleteTarget}
+        onOpenChange={(open) => {
+          if (!open && busyId !== deleteTarget?.id) {
+            setDeleteTarget(null);
+            setDeleteConfirmText("");
+          }
+        }}
+      >
+        <DialogContent className="sm:max-w-md">
+          <DialogHeader>
+            <DialogTitle>Delete player</DialogTitle>
+            <DialogDescription>
+              Are you sure you want to delete{" "}
+              <span className="font-medium text-foreground">
+                {deleteTarget ? playerListDisplayName(deleteTarget) : ""}
+              </span>
+              ? Type <span className="font-mono font-semibold text-foreground">confirm</span>{" "}
+              below to continue.
+            </DialogDescription>
+          </DialogHeader>
+          <div className="space-y-1.5">
+            <Label htmlFor="delete-player-confirm">Type &ldquo;confirm&rdquo;</Label>
+            <Input
+              id="delete-player-confirm"
+              value={deleteConfirmText}
+              onChange={(e) => setDeleteConfirmText(e.target.value)}
+              placeholder="confirm"
+              autoComplete="off"
+              autoFocus
+            />
+          </div>
+          <DialogFooter className="gap-2 sm:gap-0">
+            <Button
+              type="button"
+              variant="outline"
+              disabled={busyId === deleteTarget?.id}
+              onClick={() => {
+                setDeleteTarget(null);
+                setDeleteConfirmText("");
+              }}
+            >
+              Cancel
+            </Button>
+            <Button
+              type="button"
+              variant="destructive"
+              disabled={
+                !deleteTarget ||
+                deleteConfirmText.trim().toLowerCase() !== "confirm" ||
+                busyId === deleteTarget.id
+              }
+              onClick={async () => {
+                if (!deleteTarget) return;
+                const target = deleteTarget;
+                await removePlayer(target);
+                setDeleteTarget(null);
+                setDeleteConfirmText("");
+              }}
+            >
+              {busyId === deleteTarget?.id ? (
+                <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+              ) : (
+                <Trash2 className="mr-2 h-4 w-4" />
+              )}
+              Delete player
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }

@@ -296,6 +296,50 @@ export async function deletePlayer(client: Client, playerId: string) {
   return mapPlayerRow(data);
 }
 
+export async function searchDeletedPlayers(
+  client: Client,
+  branchId: string,
+  query = "",
+  opts?: { page?: number; pageSize?: number }
+): Promise<SearchPlayersResult> {
+  const page = Math.max(1, opts?.page ?? 1);
+  const pageSize = opts?.pageSize ?? 20;
+  const offset = (page - 1) * pageSize;
+
+  const [listRes, countRes] = await Promise.all([
+    client.rpc("list_deleted_open_play_players", {
+      p_branch_id: branchId,
+      p_query: query,
+      p_limit: pageSize,
+      p_offset: offset,
+    }),
+    client.rpc("count_deleted_open_play_players", {
+      p_branch_id: branchId,
+      p_query: query,
+    }),
+  ]);
+
+  if (listRes.error) throw new Error(listRes.error.message);
+  if (countRes.error) throw new Error(countRes.error.message);
+
+  const total = Number(countRes.data ?? 0);
+  return {
+    players: ((listRes.data ?? []) as PlayerRow[]).map(mapPlayerRow),
+    total,
+    page,
+    pageSize,
+    totalPages: Math.max(1, Math.ceil(total / pageSize)),
+  };
+}
+
+export async function restorePlayer(client: Client, playerId: string) {
+  const { data, error } = await client.rpc("restore_open_play_player", {
+    p_player_id: playerId,
+  });
+  if (error) throw new Error(error.message);
+  return mapPlayerRow(data as PlayerRow);
+}
+
 export async function addPlayerToSchedule(
   client: Client,
   sessionId: string,

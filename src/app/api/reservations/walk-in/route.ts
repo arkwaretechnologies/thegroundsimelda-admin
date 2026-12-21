@@ -8,6 +8,7 @@ const bodySchema = z.object({
   starts_at: z.string(),
   ends_at: z.string(),
   walk_in_label: z.string().trim().max(120).optional(),
+  player_id: z.string().uuid().optional(),
 });
 
 export async function POST(request: Request) {
@@ -29,12 +30,19 @@ export async function POST(request: Request) {
   }
 
   const supabase = await createClient();
-  const { data, error } = await supabase.rpc("staff_create_booking", {
-    p_court_id: parsed.data.court_id,
-    p_starts_at: parsed.data.starts_at,
-    p_ends_at: parsed.data.ends_at,
-    p_walk_in_label: parsed.data.walk_in_label ?? null,
-  });
+  const { data, error } = parsed.data.player_id
+    ? await supabase.rpc("staff_create_booking_for_player", {
+        p_court_id: parsed.data.court_id,
+        p_starts_at: parsed.data.starts_at,
+        p_ends_at: parsed.data.ends_at,
+        p_player_id: parsed.data.player_id,
+      })
+    : await supabase.rpc("staff_create_booking", {
+        p_court_id: parsed.data.court_id,
+        p_starts_at: parsed.data.starts_at,
+        p_ends_at: parsed.data.ends_at,
+        p_walk_in_label: parsed.data.walk_in_label ?? null,
+      });
 
   if (error) {
     return NextResponse.json({ error: error.message }, { status: 400 });

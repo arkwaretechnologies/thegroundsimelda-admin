@@ -45,6 +45,7 @@ export default function ReservationsPage() {
       <ReservationsWeekCalendar
         exclusiveOpenHour={openHour}
         exclusiveCloseHour={closeHour}
+        branchId={branch?.id ?? null}
       />
     </DashboardShell>
   );

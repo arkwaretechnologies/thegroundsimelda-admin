@@ -2888,9 +2888,26 @@ export type Database = {
           isSetofReturn: false
         }
       }
+      count_deleted_open_play_players: {
+        Args: { p_branch_id: string; p_query?: string }
+        Returns: number
+      }
       count_open_play_players: {
         Args: { p_branch_id: string; p_query?: string }
         Returns: number
+      }
+      list_deleted_open_play_players: {
+        Args: {
+          p_branch_id: string
+          p_limit?: number
+          p_offset?: number
+          p_query?: string
+        }
+        Returns: Database["public"]["Tables"]["players"]["Row"][]
+      }
+      restore_open_play_player: {
+        Args: { p_player_id: string }
+        Returns: Database["public"]["Tables"]["players"]["Row"]
       }
       create_balanced_match: {
         Args: {

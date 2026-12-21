@@ -15,6 +15,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
+import { WalkInReservationDialog } from "@/components/reservations/walk-in-reservation-dialog";
 import { cn } from "@/lib/utils";
 import {
   formatExclusiveHourLabel,
@@ -163,9 +164,11 @@ function blockForHour(
 export function ReservationsWeekCalendar({
   exclusiveOpenHour,
   exclusiveCloseHour,
+  branchId,
 }: {
   exclusiveOpenHour: number;
   exclusiveCloseHour: number;
+  branchId: string | null;
 }) {
   const [weekStart, setWeekStart] = useState(() => manilaWeekStartKey());
   const [courts, setCourts] = useState<Court[]>([]);
@@ -174,7 +177,6 @@ export function ReservationsWeekCalendar({
   const [loading, setLoading] = useState(false);
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [reason, setReason] = useState("");
-  const [walkInLabel, setWalkInLabel] = useState("");
   const [closeModalOpen, setCloseModalOpen] = useState(false);
   const [walkInModalOpen, setWalkInModalOpen] = useState(false);
   const [actionLoading, setActionLoading] = useState(false);
@@ -339,34 +341,6 @@ export function ReservationsWeekCalendar({
     setWalkInModalOpen(true);
   }
 
-  async function confirmWalkInReserve() {
-    if (!walkInSelection.ok) return;
-    setActionLoading(true);
-
-    const res = await fetch("/api/reservations/walk-in", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        court_id: courtId,
-        starts_at: walkInSelection.startsAt,
-        ends_at: walkInSelection.endsAt,
-        walk_in_label: walkInLabel.trim() || undefined,
-      }),
-    });
-    const data = await res.json();
-    if (!res.ok) {
-      toast.error(data.error ?? "Walk-in failed");
-      setActionLoading(false);
-      return;
-    }
-    toast.success("Walk-in reservation saved");
-    setWalkInLabel("");
-    setSelected(new Set());
-    setWalkInModalOpen(false);
-    setActionLoading(false);
-    void loadWeek();
-  }
-
   const selectedSlotCount = selected.size;
 
   const walkInSlotLabel = walkInSelection.ok ? walkInSelection.label : null;
@@ -502,45 +476,19 @@ export function ReservationsWeekCalendar({
           </DialogContent>
         </Dialog>
 
-        <Dialog open={walkInModalOpen} onOpenChange={setWalkInModalOpen}>
-          <DialogContent>
-            <DialogHeader>
-              <DialogTitle>Walk-in reservation</DialogTitle>
-              <DialogDescription>
-                {walkInSlotLabel
-                  ? `Reserve ${walkInSlotLabel}.`
-                  : "Select consecutive open hours on one day."}
-              </DialogDescription>
-            </DialogHeader>
-            <div className="space-y-2">
-              <Label htmlFor="walk-in-label">Guest name (optional)</Label>
-              <Input
-                id="walk-in-label"
-                value={walkInLabel}
-                onChange={(e) => setWalkInLabel(e.target.value)}
-                placeholder="Guest name"
-                autoFocus
-              />
-            </div>
-            <DialogFooter>
-              <Button
-                type="button"
-                variant="outline"
-                disabled={actionLoading}
-                onClick={() => setWalkInModalOpen(false)}
-              >
-                Cancel
-              </Button>
-              <Button
-                type="button"
-                disabled={actionLoading}
-                onClick={() => void confirmWalkInReserve()}
-              >
-                {actionLoading ? "Saving…" : "Confirm walk-in"}
-              </Button>
-            </DialogFooter>
-          </DialogContent>
-        </Dialog>
+        <WalkInReservationDialog
+          open={walkInModalOpen}
+          onOpenChange={setWalkInModalOpen}
+          slotLabel={walkInSlotLabel}
+          courtId={courtId}
+          startsAt={walkInSelection.ok ? walkInSelection.startsAt : null}
+          endsAt={walkInSelection.ok ? walkInSelection.endsAt : null}
+          branchId={branchId}
+          onSuccess={() => {
+            setSelected(new Set());
+            void loadWeek();
+          }}
+        />
 
         {courts.length === 0 && !loading ? (
           <p className="text-sm text-muted-foreground">

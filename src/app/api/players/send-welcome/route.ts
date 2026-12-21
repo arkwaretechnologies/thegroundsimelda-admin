@@ -1,10 +1,8 @@
 import { NextResponse } from "next/server";
 import { requireStaffApiActor } from "@/lib/auth/require-staff-api";
-import {
-  getMemberAppUrl,
-  memberCreatePasswordRedirect,
-} from "@/lib/member-app-url";
+import { getMemberAppUrl } from "@/lib/member-app-url";
 import { createAdminClient } from "@/lib/supabase/admin";
+import { buildWelcomeEmail, sendResendEmail } from "@/lib/email/resend";
 import type { Database } from "@/types/database";
 
 type Body = {
@@ -92,47 +90,94 @@ export async function POST(request: Request) {
     );
   }
 
-  const memberAppUrl = getMemberAppUrl(new URL(request.url).origin);
-  const redirectTo = memberCreatePasswordRedirect(memberAppUrl);
+  if (!process.env.RESEND_API_KEY?.trim()) {
+    return NextResponse.json(
+      { error: "Email service is not configured" },
+      { status: 500 }
+    );
+  }
+
+  const siteUrl = getMemberAppUrl(new URL(request.url).origin).replace(
+    /\/+$/,
+    ""
+  );
+  const nextPath = `/create-password?email=${encodeURIComponent(email)}`;
+  const redirectTo = `${siteUrl}/auth/callback?next=${encodeURIComponent(nextPath)}`;
 
   const admin = createAdminClient();
 
   try {
-    const { data, error } = await admin.auth.admin.inviteUserByEmail(email, {
-      redirectTo,
-      data: { full_name: body.fullName.trim() },
+    let linkType: "invite" | "recovery" = "invite";
+    let kind: "invite" | "password_setup_existing" = "invite";
+    let hashedToken: string | undefined;
+    let actionLink: string | undefined;
+    let userId: string | undefined;
+
+    const inviteRes = await admin.auth.admin.generateLink({
+      type: "invite",
+      email,
+      options: {
+        redirectTo,
+        data: { full_name: body.fullName.trim() },
+      },
     });
 
-    if (error) {
-      if (isAlreadyRegistered(error.message)) {
-        const { error: resetError } = await admin.auth.resetPasswordForEmail(
+    if (inviteRes.error) {
+      if (isAlreadyRegistered(inviteRes.error.message)) {
+        const recoveryRes = await admin.auth.admin.generateLink({
+          type: "recovery",
           email,
-          { redirectTo }
-        );
-        if (resetError) {
+          options: { redirectTo },
+        });
+        if (recoveryRes.error || !recoveryRes.data?.properties) {
           return NextResponse.json({
             sent: false,
             skipped: true,
             reason: "existing_account",
           });
         }
-        return NextResponse.json({
-          sent: true,
-          kind: "password_setup_existing",
-        });
+        linkType = "recovery";
+        kind = "password_setup_existing";
+        hashedToken = recoveryRes.data.properties.hashed_token;
+        actionLink = recoveryRes.data.properties.action_link;
+        userId = recoveryRes.data.user?.id;
+      } else {
+        throw inviteRes.error;
       }
-      throw error;
+    } else {
+      hashedToken = inviteRes.data.properties?.hashed_token;
+      actionLink = inviteRes.data.properties?.action_link;
+      userId = inviteRes.data.user?.id;
     }
 
-    if (!data.user?.id) {
-      throw new Error("Invite was not created");
+    if (userId) {
+      await ensureMemberProfile(admin, userId, body);
     }
 
-    await ensureMemberProfile(admin, data.user.id, body);
+    const createPasswordUrl = hashedToken
+      ? `${siteUrl}/auth/callback?token_hash=${encodeURIComponent(hashedToken)}&type=${linkType}&next=${encodeURIComponent(nextPath)}`
+      : actionLink;
 
-    return NextResponse.json({ sent: true, kind: "invite" });
+    if (!createPasswordUrl) {
+      throw new Error("Could not generate password setup link");
+    }
+
+    const template = buildWelcomeEmail({
+      fullName: body.fullName.trim(),
+      email,
+      createPasswordUrl,
+      siteUrl,
+    });
+
+    await sendResendEmail({
+      to: email,
+      ...template,
+    });
+
+    return NextResponse.json({ sent: true, kind });
   } catch (err) {
-    const message = err instanceof Error ? err.message : "Failed to send welcome email";
+    const message =
+      err instanceof Error ? err.message : "Failed to send welcome email";
     return NextResponse.json({ error: message }, { status: 500 });
   }
 }
