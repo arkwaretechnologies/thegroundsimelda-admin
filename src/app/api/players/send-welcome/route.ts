@@ -174,6 +174,14 @@ export async function POST(request: Request) {
       ...template,
     });
 
+    const sentAt = new Date().toISOString();
+    await admin
+      .from("players")
+      .update({ welcome_sent_at: sentAt, updated_at: sentAt })
+      .eq("branch_id", body.branchId)
+      .ilike("email", email)
+      .is("deleted_at", null);
+
     return NextResponse.json({ sent: true, kind });
   } catch (err) {
     const message =

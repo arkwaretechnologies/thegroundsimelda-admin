@@ -356,9 +356,21 @@ export function PlayerFindModal({
     await startQueueAdd(player);
   };
 
+  const linkedProfileIds = useMemo(
+    () =>
+      new Set(
+        playerResults
+          .map((p) => p.profile_id)
+          .filter((id): id is string => Boolean(id))
+      ),
+    [playerResults]
+  );
+
   const memberHits =
     intent === "roster"
-      ? memberResults.map((m) => ({ kind: "member" as const, member: m }))
+      ? memberResults
+          .filter((m) => !linkedProfileIds.has(m.id))
+          .map((m) => ({ kind: "member" as const, member: m }))
       : ([] as { kind: "member"; member: Member }[]);
   const playerHits = playerResults.map((p) => ({
     kind: "player" as const,
@@ -479,7 +491,7 @@ export function PlayerFindModal({
                             {p.full_name}
                           </span>
                           <Badge variant="outline" className="text-[10px]">
-                            Player
+                            {p.profile_id ? "Member" : "Player"}
                           </Badge>
                           {excluded ? (
                             <span className="text-[10px] text-muted-foreground">

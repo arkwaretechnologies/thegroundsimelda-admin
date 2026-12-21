@@ -35,6 +35,7 @@ import type { SkillLevel } from "@/lib/constants";
 import {
   createPlayer,
   deletePlayer,
+  permanentlyDeletePlayer,
   restorePlayer,
   searchDeletedPlayers,
   searchPlayers,
@@ -129,6 +130,7 @@ export function PlayerManager({
     null
   );
   const [deleteTarget, setDeleteTarget] = useState<OpenPlayPlayer | null>(null);
+  const [deletePermanent, setDeletePermanent] = useState(false);
   const [deleteConfirmText, setDeleteConfirmText] = useState("");
   const [saving, setSaving] = useState(false);
   const [busyId, setBusyId] = useState<string | null>(null);
@@ -276,6 +278,10 @@ export function PlayerManager({
     membershipOpen,
   ]);
 
+  // Welcome link until a welcome/create-password email has been sent once.
+  const playerNeedsWelcome = (player: OpenPlayPlayer) =>
+    !player.profile_id || !player.welcome_sent_at;
+
   const playerHasActiveMembership = (player: OpenPlayPlayer) => {
     return Boolean(
       player.profile_id && activeMembershipProfileIds.has(player.profile_id)
@@ -323,7 +329,7 @@ export function PlayerManager({
       toast.error("Add an email on the player profile first");
       return;
     }
-    const needsSetup = !player.profile_id;
+    const needsSetup = playerNeedsWelcome(player);
     setBusyId(player.id);
     try {
       if (isDemoMode) {
@@ -530,6 +536,26 @@ export function PlayerManager({
     }
   };
 
+  const handlePermanentlyDeletePlayer = async (player: OpenPlayPlayer) => {
+    setBusyId(player.id);
+    try {
+      const { createClient } = await import("@/lib/supabase/client");
+      const supabase = createClient();
+      await permanentlyDeletePlayer(supabase, player.id);
+      removeFromResults(player.id);
+      toast.success("Player permanently deleted");
+      reloadList();
+    } catch (err) {
+      const message =
+        err instanceof Error
+          ? err.message
+          : "Failed to permanently delete player";
+      toast.error(message);
+    } finally {
+      setBusyId(null);
+    }
+  };
+
   const selectPlayer = async (player: OpenPlayPlayer) => {
     if (!onSelectPlayer) return;
     setBusyId(player.id);
@@ -648,19 +674,34 @@ export function PlayerManager({
                 </div>
                 <div className="flex flex-wrap gap-1">
                   {showingDeleted ? (
-                    <Button
-                      size="sm"
-                      variant="outline"
-                      disabled={busyId === player.id || disabled}
-                      onClick={() => void handleRestorePlayer(player)}
-                    >
-                      {busyId === player.id ? (
-                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                      ) : (
-                        <RotateCcw className="h-3.5 w-3.5" />
-                      )}
-                      Restore
-                    </Button>
+                    <>
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        disabled={busyId === player.id || disabled}
+                        onClick={() => void handleRestorePlayer(player)}
+                      >
+                        {busyId === player.id ? (
+                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                        ) : (
+                          <RotateCcw className="h-3.5 w-3.5" />
+                        )}
+                        Restore
+                      </Button>
+                      <Button
+                        size="sm"
+                        variant="destructive"
+                        disabled={busyId === player.id || disabled}
+                        onClick={() => {
+                          setDeleteTarget(player);
+                          setDeletePermanent(true);
+                          setDeleteConfirmText("");
+                        }}
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                        Delete permanently
+                      </Button>
+                    </>
                   ) : (
                   <>
                   {!isDirectory ? (
@@ -703,9 +744,9 @@ export function PlayerManager({
                       variant="outline"
                       disabled={busyId === player.id || disabled}
                       title={
-                        player.profile_id
-                          ? "Send password reset link to create a new password"
-                          : "Send welcome email with create-password link"
+                        playerNeedsWelcome(player)
+                          ? "Send welcome email with create-password link"
+                          : "Send password reset link to create a new password"
                       }
                       onClick={() => void sendAccountEmail(player)}
                     >
@@ -714,7 +755,7 @@ export function PlayerManager({
                       ) : (
                         <Mail className="h-3.5 w-3.5" />
                       )}
-                      {player.profile_id ? "Reset link" : "Welcome link"}
+                      {playerNeedsWelcome(player) ? "Welcome link" : "Reset link"}
                     </Button>
                   ) : null}
                   {canActivateMembership ? (
@@ -919,20 +960,42 @@ export function PlayerManager({
         onOpenChange={(open) => {
           if (!open && busyId !== deleteTarget?.id) {
             setDeleteTarget(null);
+            setDeletePermanent(false);
             setDeleteConfirmText("");
           }
         }}
       >
         <DialogContent className="sm:max-w-md">
           <DialogHeader>
-            <DialogTitle>Delete player</DialogTitle>
+            <DialogTitle>
+              {deletePermanent ? "Delete player permanently" : "Delete player"}
+            </DialogTitle>
             <DialogDescription>
-              Are you sure you want to delete{" "}
-              <span className="font-medium text-foreground">
-                {deleteTarget ? playerListDisplayName(deleteTarget) : ""}
-              </span>
-              ? Type <span className="font-mono font-semibold text-foreground">confirm</span>{" "}
-              below to continue.
+              {deletePermanent ? (
+                <>
+                  This will permanently remove{" "}
+                  <span className="font-medium text-foreground">
+                    {deleteTarget ? playerListDisplayName(deleteTarget) : ""}
+                  </span>{" "}
+                  from Deleted Players. Type{" "}
+                  <span className="font-mono font-semibold text-foreground">
+                    confirm
+                  </span>{" "}
+                  below to continue.
+                </>
+              ) : (
+                <>
+                  Are you sure you want to delete{" "}
+                  <span className="font-medium text-foreground">
+                    {deleteTarget ? playerListDisplayName(deleteTarget) : ""}
+                  </span>
+                  ? Type{" "}
+                  <span className="font-mono font-semibold text-foreground">
+                    confirm
+                  </span>{" "}
+                  below to continue.
+                </>
+              )}
             </DialogDescription>
           </DialogHeader>
           <div className="space-y-1.5">
@@ -953,6 +1016,7 @@ export function PlayerManager({
               disabled={busyId === deleteTarget?.id}
               onClick={() => {
                 setDeleteTarget(null);
+                setDeletePermanent(false);
                 setDeleteConfirmText("");
               }}
             >
@@ -969,8 +1033,14 @@ export function PlayerManager({
               onClick={async () => {
                 if (!deleteTarget) return;
                 const target = deleteTarget;
-                await removePlayer(target);
+                const permanent = deletePermanent;
+                if (permanent) {
+                  await handlePermanentlyDeletePlayer(target);
+                } else {
+                  await removePlayer(target);
+                }
                 setDeleteTarget(null);
+                setDeletePermanent(false);
                 setDeleteConfirmText("");
               }}
             >
@@ -979,7 +1049,7 @@ export function PlayerManager({
               ) : (
                 <Trash2 className="mr-2 h-4 w-4" />
               )}
-              Delete player
+              {deletePermanent ? "Delete permanently" : "Delete player"}
             </Button>
           </DialogFooter>
         </DialogContent>

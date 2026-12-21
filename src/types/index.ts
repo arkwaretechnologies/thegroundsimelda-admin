@@ -193,6 +193,7 @@ export interface OpenPlayPlayer {
   email: string | null;
   nfc_keychain_uid: string | null;
   profile_id?: UUID | null;
+  welcome_sent_at?: string | null;
   created_at: string;
   updated_at: string;
   deleted_at: string | null;

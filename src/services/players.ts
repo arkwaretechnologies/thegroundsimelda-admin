@@ -101,6 +101,7 @@ export function mapPlayerRow(row: PlayerRow): OpenPlayPlayer {
     email: row.email ?? null,
     nfc_keychain_uid: row.nfc_keychain_uid ?? null,
     profile_id: row.profile_id ?? null,
+    welcome_sent_at: row.welcome_sent_at ?? null,
     created_at: row.created_at,
     updated_at: row.updated_at,
     deleted_at: row.deleted_at ?? null,
@@ -338,6 +339,18 @@ export async function restorePlayer(client: Client, playerId: string) {
   });
   if (error) throw new Error(error.message);
   return mapPlayerRow(data as PlayerRow);
+}
+
+export async function permanentlyDeletePlayer(
+  client: Client,
+  playerId: string
+) {
+  const { data, error } = await client.rpc(
+    "permanently_delete_open_play_player",
+    { p_player_id: playerId }
+  );
+  if (error) throw new Error(error.message);
+  return data;
 }
 
 export async function addPlayerToSchedule(

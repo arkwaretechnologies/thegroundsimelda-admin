@@ -1350,6 +1350,7 @@ export type Database = {
           profile_id: string | null
           skill_level: Database["public"]["Enums"]["skill_level"] | null
           updated_at: string
+          welcome_sent_at: string | null
         }
         Insert: {
           address?: string | null
@@ -1367,6 +1368,7 @@ export type Database = {
           profile_id?: string | null
           skill_level?: Database["public"]["Enums"]["skill_level"] | null
           updated_at?: string
+          welcome_sent_at?: string | null
         }
         Update: {
           address?: string | null
@@ -1384,6 +1386,7 @@ export type Database = {
           profile_id?: string | null
           skill_level?: Database["public"]["Enums"]["skill_level"] | null
           updated_at?: string
+          welcome_sent_at?: string | null
         }
         Relationships: [
           {
@@ -2908,6 +2911,10 @@ export type Database = {
       restore_open_play_player: {
         Args: { p_player_id: string }
         Returns: Database["public"]["Tables"]["players"]["Row"]
+      }
+      permanently_delete_open_play_player: {
+        Args: { p_player_id: string }
+        Returns: string
       }
       create_balanced_match: {
         Args: {
