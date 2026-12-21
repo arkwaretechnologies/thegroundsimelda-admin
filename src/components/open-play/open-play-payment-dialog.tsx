@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { Loader2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -12,9 +12,10 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
+import { createClient } from "@/lib/supabase/client";
 import { formatCurrency } from "@/lib/utils";
 
-export type OpenPlayPaymentMethod = "cash" | "card" | "gcash" | "other";
+export type OpenPlayPaymentMethod = "cash" | "card" | "gcash" | "wallet" | "other";
 
 export type OpenPlayPaymentResult = {
   method: OpenPlayPaymentMethod;
@@ -24,8 +25,9 @@ export type OpenPlayPaymentResult = {
 
 const METHOD_OPTIONS: { value: OpenPlayPaymentMethod; label: string }[] = [
   { value: "cash", label: "Cash" },
-  { value: "card", label: "Card" },
+  { value: "wallet", label: "The Grounds Wallet" },
   { value: "gcash", label: "GCash" },
+  { value: "card", label: "Card" },
   { value: "other", label: "Other" },
 ];
 
@@ -39,6 +41,8 @@ export function OpenPlayPaymentDialog({
   open,
   onOpenChange,
   playerName,
+  playerId,
+  profileId,
   feeCents,
   confirming = false,
   confirmLabel = "Confirm payment",
@@ -49,6 +53,8 @@ export function OpenPlayPaymentDialog({
   open: boolean;
   onOpenChange: (open: boolean) => void;
   playerName: string;
+  playerId?: string | null;
+  profileId?: string | null;
   feeCents: number;
   confirming?: boolean;
   confirmLabel?: string;
@@ -58,14 +64,67 @@ export function OpenPlayPaymentDialog({
 }) {
   const [method, setMethod] = useState<OpenPlayPaymentMethod>("cash");
   const [amountGivenPesos, setAmountGivenPesos] = useState("");
+  const [walletBalanceCents, setWalletBalanceCents] = useState<number | null>(null);
+  const [walletLoading, setWalletLoading] = useState(false);
+
+  const isCash = method === "cash";
+  const isWallet = method === "wallet";
+
+  useEffect(() => {
+    if (!open || !isWallet) return;
+    let cancelled = false;
+    setWalletLoading(true);
+    setWalletBalanceCents(null);
+
+    async function loadWallet() {
+      const client = createClient();
+      let resolvedProfileId = profileId ?? null;
+      if (!resolvedProfileId && playerId) {
+        const { data: playerRow } = await client
+          .from("players")
+          .select("profile_id")
+          .eq("id", playerId)
+          .maybeSingle();
+        resolvedProfileId = playerRow?.profile_id ?? null;
+      }
+      if (!resolvedProfileId) {
+        if (!cancelled) {
+          setWalletBalanceCents(null);
+          setWalletLoading(false);
+        }
+        return;
+      }
+      const { data: walletRow } = await client
+        .from("wallets")
+        .select("balance_cents")
+        .eq("profile_id", resolvedProfileId)
+        .maybeSingle();
+      if (!cancelled) {
+        setWalletBalanceCents(walletRow?.balance_cents ?? null);
+        setWalletLoading(false);
+      }
+    }
+
+    void loadWallet();
+    return () => {
+      cancelled = true;
+    };
+  }, [open, isWallet, playerId, profileId]);
 
   const tenderedCents = pesosToCents(amountGivenPesos);
   const changeCents = tenderedCents - feeCents;
-  const isCash = method === "cash";
+  const walletInsufficient =
+    isWallet &&
+    feeCents > 0 &&
+    !walletLoading &&
+    (walletBalanceCents === null || walletBalanceCents < feeCents);
   const canConfirm =
     feeCents <= 0 ||
-    !isCash ||
-    (amountGivenPesos.trim() !== "" && tenderedCents >= feeCents);
+    (isCash
+      ? amountGivenPesos.trim() !== "" && tenderedCents >= feeCents
+      : isWallet
+        ? !walletLoading && !walletInsufficient
+        : true);
 
   const feeLabel = useMemo(() => formatCurrency(feeCents / 100), [feeCents]);
 
@@ -161,6 +220,41 @@ export function OpenPlayPaymentDialog({
                 ) : null}
               </div>
             </>
+          ) : isWallet ? (
+            <div className="rounded-xl border px-4 py-3">
+              <p className="text-sm text-muted-foreground">
+                The Grounds Wallet balance
+              </p>
+              {walletLoading ? (
+                <p className="mt-1 flex items-center gap-1.5 text-sm text-muted-foreground">
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" /> Checking balance…
+                </p>
+              ) : walletBalanceCents === null ? (
+                <p className="mt-1 text-sm text-destructive">
+                  No Grounds Wallet account found for this player.
+                </p>
+              ) : (
+                <>
+                  <p
+                    className={`text-xl font-semibold tabular-nums ${
+                      walletInsufficient ? "text-destructive" : ""
+                    }`}
+                  >
+                    {formatCurrency(walletBalanceCents / 100)}
+                  </p>
+                  {walletInsufficient ? (
+                    <p className="mt-1 text-xs text-destructive">
+                      Insufficient balance for this fee
+                    </p>
+                  ) : (
+                    <p className="mt-1 text-xs text-muted-foreground">
+                      Remaining after payment:{" "}
+                      {formatCurrency((walletBalanceCents - feeCents) / 100)}
+                    </p>
+                  )}
+                </>
+              )}
+            </div>
           ) : (
             <p className="text-sm text-muted-foreground">
               No change calculation for {METHOD_OPTIONS.find((m) => m.value === method)?.label}.

@@ -1,8 +1,7 @@
 "use client";
 
-import { CalendarClock, Loader2, MapPin, Shuffle, Users } from "lucide-react";
-import { EmptyState } from "@/components/shared/empty-state";
-import { Badge } from "@/components/ui/badge";
+import { useState } from "react";
+import { CalendarClock, ChevronDown, Loader2, MapPin, Shuffle } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import {
@@ -11,15 +10,16 @@ import {
   MATCHING_STYLE_LABELS,
   type MatchingStyle,
 } from "@/lib/constants";
-import { formatDateTime } from "@/lib/utils";
 import type { Court } from "@/types";
 import type { OpenPlaySessionRow } from "@/services/sessions";
-import type { QueueSessionCard } from "@/services/queue";
+
+const timeFormatter = new Intl.DateTimeFormat("en-PH", {
+  hour: "numeric",
+  minute: "2-digit",
+  timeZone: "Asia/Manila",
+});
 
 export type OpenPlaySessionSetupProps = {
-  sessions: QueueSessionCard[];
-  sessionId: string | null;
-  onSelectSession: (sessionId: string) => void | Promise<void>;
   selectedSession: OpenPlaySessionRow | null;
   openPlayCourts: Court[];
   assignedCourtDraft: string[];
@@ -32,9 +32,6 @@ export type OpenPlaySessionSetupProps = {
 };
 
 export function OpenPlaySessionSetup({
-  sessions,
-  sessionId,
-  onSelectSession,
   selectedSession,
   openPlayCourts,
   assignedCourtDraft,
@@ -45,74 +42,64 @@ export function OpenPlaySessionSetup({
   matchingStyle,
   onMatchingStyleChange,
 }: OpenPlaySessionSetupProps) {
+  const [expanded, setExpanded] = useState(false);
   const subtitle = selectedSession?.title?.trim() || null;
+  const notOpenNote =
+    selectedSession && selectedSession.status !== "open"
+      ? selectedSession.status === "closed" ||
+        new Date(selectedSession.ends_at).getTime() <= Date.now()
+        ? "This session has ended."
+        : `Session opens at ${timeFormatter.format(new Date(selectedSession.starts_at))} — queue starts then.`
+      : null;
 
   return (
     <Card className="mb-4">
-      <CardHeader className="pb-3">
-        <CardTitle className="flex flex-wrap items-center gap-2 text-base">
-          <CalendarClock className="h-4 w-4 text-primary" />
-          Session setup
-          {subtitle ? (
-            <span className="text-sm font-normal text-muted-foreground">
-              — {subtitle}
-            </span>
-          ) : null}
-        </CardTitle>
-      </CardHeader>
-      <CardContent className="space-y-4">
-        {sessions.length === 0 ? (
-          <EmptyState
-            title="No open schedule sessions"
-            description="Create a schedule whose time window includes now, or wait for a session to open."
-            icon={<CalendarClock className="h-6 w-6" />}
-            className="py-6"
+      <CardHeader className={expanded ? "pb-3" : "py-3"}>
+        <button
+          type="button"
+          aria-expanded={expanded}
+          onClick={() => setExpanded((prev) => !prev)}
+          className="flex w-full items-center justify-between gap-2 text-left"
+        >
+          <CardTitle className="flex flex-wrap items-center gap-2 text-base">
+            <CalendarClock className="h-4 w-4 text-primary" />
+            Session setup
+            {subtitle ? (
+              <span className="text-sm font-normal text-muted-foreground">
+                — {subtitle}
+              </span>
+            ) : null}
+            {!expanded && selectedSession ? (
+              <span className="text-xs font-normal text-muted-foreground">
+                ({assignedCourtDraft.length} court
+                {assignedCourtDraft.length === 1 ? "" : "s"} ·{" "}
+                {MATCHING_STYLE_LABELS[matchingStyle]})
+              </span>
+            ) : null}
+          </CardTitle>
+          <ChevronDown
+            className={`h-4 w-4 shrink-0 text-muted-foreground transition-transform ${
+              expanded ? "rotate-180" : ""
+            }`}
           />
-        ) : (
-          <div className="flex gap-2 overflow-x-auto pb-1">
-            {sessions.map((session) => {
-              const selected = session.id === sessionId;
-              const timeLabel = `${formatDateTime(session.starts_at)} → ${formatDateTime(session.ends_at)}`;
-              return (
-                <button
-                  key={session.id}
-                  type="button"
-                  title={timeLabel}
-                  onClick={() => void onSelectSession(session.id)}
-                  className={`min-w-[11rem] max-w-[16rem] shrink-0 rounded-xl border px-3 py-2 text-left transition-colors ${
-                    selected
-                      ? "border-primary/60 bg-primary/5 shadow-sm"
-                      : "border-border/60 bg-background/40 hover:border-primary/30"
-                  }`}
-                >
-                  <div className="mb-1 flex flex-wrap items-center gap-1.5">
-                    <Badge
-                      variant={session.status === "open" ? "success" : "warning"}
-                      className="text-[10px]"
-                    >
-                      {session.status}
-                    </Badge>
-                    {selected ? (
-                      <Badge variant="default" className="text-[10px]">
-                        Selected
-                      </Badge>
-                    ) : null}
-                  </div>
-                  <p className="truncate text-sm font-medium leading-tight">
-                    {session.title?.trim() || "Untitled session"}
-                  </p>
-                  <p className="mt-1 inline-flex items-center gap-1 text-[11px] text-muted-foreground">
-                    <Users className="h-3 w-3 shrink-0" />
-                    {session.waiting_count} waiting
-                  </p>
-                </button>
-              );
-            })}
-          </div>
-        )}
+        </button>
+      </CardHeader>
+      {expanded ? (
+        <CardContent className="space-y-4">
+        {notOpenNote ? (
+          <p className="rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-900 dark:text-amber-100">
+            {notOpenNote}
+          </p>
+        ) : null}
+
+        {!selectedSession ? (
+          <p className="text-xs text-muted-foreground">
+            Select a session above to set courts and matching.
+          </p>
+        ) : null}
 
         {selectedSession ? (
-          <div className="space-y-2 border-t border-border/60 pt-4">
+          <div className="space-y-2">
             <div className="flex flex-col gap-2 md:flex-row md:flex-wrap md:items-center">
               <span className="flex shrink-0 items-center gap-1.5 text-xs font-medium text-muted-foreground">
                 <MapPin className="h-3.5 w-3.5" />
@@ -198,7 +185,8 @@ export function OpenPlaySessionSetup({
             {MATCHING_STYLE_DESCRIPTIONS[matchingStyle]}
           </p>
         </div>
-      </CardContent>
+        </CardContent>
+      ) : null}
     </Card>
   );
 }

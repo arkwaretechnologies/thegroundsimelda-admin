@@ -33,13 +33,11 @@ import type { OpenPlayPlayer } from "@/types";
 import {
   createPlayer,
   deletePlayer,
-  resolveMemberForPlayer,
   searchPlayers,
   updatePlayer,
 } from "@/services/players";
 import { canAccessModule, canPerform } from "@/lib/permissions";
 import { ActivateMembershipDialog } from "@/components/memberships/activate-membership-dialog";
-import { DEMO_MEMBERS } from "@/lib/demo-data";
 import { listActiveMemberships } from "@/services/memberships";
 import {
   sendPlayerPasswordResetLink,
@@ -126,15 +124,10 @@ export function PlayerManager({
   const [saving, setSaving] = useState(false);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [membershipOpen, setMembershipOpen] = useState(false);
-  const [membershipMember, setMembershipMember] = useState<{
-    id: string;
-    full_name: string;
-  } | null>(null);
+  const [membershipPlayer, setMembershipPlayer] =
+    useState<OpenPlayPlayer | null>(null);
   const [activeMembershipProfileIds, setActiveMembershipProfileIds] = useState(
     () => new Set<string>()
-  );
-  const [playerToProfileId, setPlayerToProfileId] = useState(
-    () => new Map<string, string>()
   );
   const [membershipStatusVersion, setMembershipStatusVersion] = useState(0);
   const searchSeq = useRef(0);
@@ -255,36 +248,10 @@ export function PlayerManager({
     membershipOpen,
   ]);
 
-  useEffect(() => {
-    if (!canActivateMembership || !branchId || isDemoMode || results.length === 0) {
-      setPlayerToProfileId(new Map());
-      return;
-    }
-
-    let cancelled = false;
-    void (async () => {
-      const pairs = await Promise.all(
-        results.map(async (player) => {
-          const member = await resolveMemberForPlayer(branchId, player);
-          return [player.id, member?.id ?? ""] as const;
-        })
-      );
-      if (cancelled) return;
-      const next = new Map<string, string>();
-      for (const [playerId, profileId] of pairs) {
-        if (profileId) next.set(playerId, profileId);
-      }
-      setPlayerToProfileId(next);
-    })();
-
-    return () => {
-      cancelled = true;
-    };
-  }, [canActivateMembership, branchId, isDemoMode, results]);
-
   const playerHasActiveMembership = (player: OpenPlayPlayer) => {
-    const profileId = playerToProfileId.get(player.id);
-    return profileId ? activeMembershipProfileIds.has(profileId) : false;
+    return Boolean(
+      player.profile_id && activeMembershipProfileIds.has(player.profile_id)
+    );
   };
 
   const resetForm = () => {
@@ -313,47 +280,14 @@ export function PlayerManager({
     setKeychainOpen(true);
   };
 
-  const startActivateMembership = async (player: OpenPlayPlayer) => {
+  const startActivateMembership = (player: OpenPlayPlayer) => {
     if (playerHasActiveMembership(player)) return;
-    setBusyId(player.id);
-    try {
-      if (isDemoMode) {
-        const demoMember =
-          DEMO_MEMBERS.find(
-            (m) =>
-              (player.email &&
-                m.email?.toLowerCase() === player.email.toLowerCase()) ||
-              (player.phone && m.phone === player.phone) ||
-              m.full_name.toLowerCase() === player.full_name.toLowerCase()
-          ) ?? DEMO_MEMBERS[0];
-        setMembershipMember({
-          id: demoMember.id,
-          full_name: demoMember.full_name,
-        });
-        setMembershipOpen(true);
-        return;
-      }
-
-      if (!branchId) {
-        toast.error("Select a branch first");
-        return;
-      }
-
-      const member = await resolveMemberForPlayer(branchId, player);
-      if (member) {
-        setMembershipMember(member);
-      } else {
-        setMembershipMember(null);
-        toast.message(
-          "No member account matched this player’s email or phone. Choose a member in the dialog."
-        );
-      }
-      setMembershipOpen(true);
-    } catch {
-      toast.error("Could not look up member account");
-    } finally {
-      setBusyId(null);
+    if (!isDemoMode && !branchId) {
+      toast.error("Select a branch first");
+      return;
     }
+    setMembershipPlayer(player);
+    setMembershipOpen(true);
   };
 
   const sendPasswordReset = async (player: OpenPlayPlayer) => {
@@ -830,16 +764,22 @@ export function PlayerManager({
       />
 
       <ActivateMembershipDialog
+        key={membershipPlayer?.id ?? "membership-desk"}
         open={membershipOpen}
         onOpenChange={(open) => {
           setMembershipOpen(open);
-          if (!open) setMembershipMember(null);
+          if (!open) {
+            setMembershipPlayer(null);
+          }
         }}
         branchId={branchId ?? undefined}
         isDemoMode={isDemoMode}
-        initialMember={membershipMember}
+        initialPlayer={membershipPlayer}
         intent="activate"
-        onActivated={() => setMembershipStatusVersion((v) => v + 1)}
+        onActivated={() => {
+          reloadList();
+          setMembershipStatusVersion((v) => v + 1);
+        }}
       />
     </div>
   );

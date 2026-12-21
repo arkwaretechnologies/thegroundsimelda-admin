@@ -26,7 +26,84 @@ export type QueueSessionCourt = {
 export type QueueSessionCard = OpenPlaySessionRow & {
   session_courts: QueueSessionCourt[];
   waiting_count: number;
+  registered_count?: number;
 };
+
+const QUEUE_SESSION_SELECT =
+  "*, session_courts:open_play_session_courts!open_play_session_courts_session_id_fk(court_id, court:courts!open_play_session_courts_court_id_fkey(id, name, status, is_open_play))";
+
+/** Club-local calendar day (Asia/Manila, UTC+8, no DST) as YYYY-MM-DD. */
+export function manilaDateString(offsetDays = 0, from: Date = new Date()): string {
+  const shifted = new Date(from.getTime() + 8 * 60 * 60 * 1000);
+  shifted.setUTCDate(shifted.getUTCDate() + offsetDays);
+  return shifted.toISOString().slice(0, 10);
+}
+
+function manilaDayRange(date: string): { from: string; to: string } {
+  const start = new Date(`${date}T00:00:00+08:00`);
+  const end = new Date(start.getTime() + 24 * 60 * 60 * 1000);
+  return { from: start.toISOString(), to: end.toISOString() };
+}
+
+export async function listQueueSessionsForDate(
+  client: Client,
+  branchId: string,
+  date: string
+): Promise<QueueSessionCard[]> {
+  try {
+    await activateDueSessions(client, branchId);
+  } catch (err) {
+    const message = err instanceof Error ? err.message : "";
+    if (message !== "Staff only") throw err;
+  }
+
+  const { from, to } = manilaDayRange(date);
+  const { data, error } = await (client as SupabaseClient)
+    .from("open_play_sessions")
+    .select(QUEUE_SESSION_SELECT)
+    .eq("branch_id", branchId)
+    .in("status", ["open", "scheduled", "closed"])
+    .gte("starts_at", from)
+    .lt("starts_at", to)
+    .order("starts_at", { ascending: true });
+
+  if (error) throw new Error(error.message);
+  const sessions = (data ?? []) as QueueSessionCard[];
+  if (sessions.length === 0) return [];
+
+  const ids = sessions.map((s) => s.id);
+  const [waitingRes, regRes] = await Promise.all([
+    (client as SupabaseClient)
+      .from("open_play_queue")
+      .select("session_id")
+      .in("session_id", ids)
+      .eq("status", "waiting"),
+    (client as SupabaseClient)
+      .from("open_play_registrations")
+      .select("session_id")
+      .in("session_id", ids)
+      .neq("status", "cancelled"),
+  ]);
+  if (waitingRes.error) throw waitingRes.error;
+  if (regRes.error) throw regRes.error;
+
+  const countBy = (rows: { session_id: string }[] | null) => {
+    const map = new Map<string, number>();
+    for (const row of rows ?? []) {
+      map.set(row.session_id, (map.get(row.session_id) ?? 0) + 1);
+    }
+    return map;
+  };
+  const waiting = countBy(waitingRes.data as { session_id: string }[] | null);
+  const registered = countBy(regRes.data as { session_id: string }[] | null);
+
+  return sessions.map((s) => ({
+    ...s,
+    session_courts: s.session_courts ?? [],
+    waiting_count: waiting.get(s.id) ?? 0,
+    registered_count: registered.get(s.id) ?? 0,
+  }));
+}
 
 export type LiveQueueRow = {
   id: string;
@@ -200,10 +277,20 @@ export function pickDefaultQueueSession(
     );
   if (openAny[0]) return openAny[0];
 
+  const upcoming = sessions
+    .filter(
+      (s) => s.status === "scheduled" && new Date(s.ends_at).getTime() > now
+    )
+    .sort(
+      (a, b) =>
+        new Date(a.starts_at).getTime() - new Date(b.starts_at).getTime()
+    );
+  if (upcoming[0]) return upcoming[0];
+
   return (
     [...sessions].sort(
       (a, b) =>
-        new Date(a.starts_at).getTime() - new Date(b.starts_at).getTime()
+        new Date(b.starts_at).getTime() - new Date(a.starts_at).getTime()
     )[0] ?? null
   );
 }

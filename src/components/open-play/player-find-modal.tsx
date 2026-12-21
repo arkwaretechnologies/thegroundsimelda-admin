@@ -603,6 +603,8 @@ export function PlayerFindModal({
           if (!o) setPendingQueuePlayer(null);
         }}
         playerName={pendingQueuePlayer?.full_name ?? ""}
+        playerId={pendingQueuePlayer?.id ?? null}
+        profileId={pendingQueuePlayer?.profile_id ?? null}
         feeCents={queueFeeCents}
         confirming={confirmingQueuePay}
         onConfirm={onQueuePaymentConfirm}

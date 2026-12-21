@@ -6,6 +6,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { useAuthStore, useUIStore } from "@/store";
 import { Badge } from "@/components/ui/badge";
+import { PhoneNfcToggle } from "@/components/nfc/phone-nfc-toggle";
 
 export function AppHeader({ title, subtitle }: { title?: string; subtitle?: string }) {
   const { setTheme, resolvedTheme } = useTheme();
@@ -43,6 +44,7 @@ export function AppHeader({ title, subtitle }: { title?: string; subtitle?: stri
         </div>
 
         <div className="flex items-center gap-2">
+          <PhoneNfcToggle />
           {branch ? (
             <Badge variant="secondary" className="hidden sm:inline-flex">
               {branch.name}

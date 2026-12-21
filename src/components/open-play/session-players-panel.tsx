@@ -27,6 +27,7 @@ import {
   addMemberRegistration,
   cancelRegistration,
   checkInRegistration,
+  undoRegistrationCheckIn,
   listSessionRegistrations,
   payRegistration,
   removeRegistrationFromQueue,
@@ -48,14 +49,25 @@ const CHECK_IN_EARLY_MS = 10 * 60 * 1000;
 
 function canCheckIn(session: OpenPlaySessionRow) {
   const now = Date.now();
-  const start = new Date(session.starts_at).getTime();
   const end = new Date(session.ends_at).getTime();
   return (
-    (session.status === "open" || session.status === "scheduled") &&
-    start - CHECK_IN_EARLY_MS <= now &&
-    now < end
+    (session.status === "open" || session.status === "scheduled") && now < end
   );
 }
+
+/** Check-in now only marks the player as arrived; they join the queue when the session opens. */
+function isEarlyCheckIn(session: OpenPlaySessionRow) {
+  return (
+    session.status === "scheduled" &&
+    Date.now() < new Date(session.starts_at).getTime() - CHECK_IN_EARLY_MS
+  );
+}
+
+const arrivedTimeFormatter = new Intl.DateTimeFormat("en-PH", {
+  hour: "numeric",
+  minute: "2-digit",
+  timeZone: "Asia/Manila",
+});
 
 function withPaymentDefaults(
   row: Omit<
@@ -200,6 +212,17 @@ export function SessionPlayersPanel({
     () => rows.filter((r) => r.status !== "cancelled"),
     [rows]
   );
+
+  const rosterCounts = useMemo(() => {
+    let arrived = 0;
+    let inQueue = 0;
+    for (const r of activeRows) {
+      if (r.status !== "checked_in") continue;
+      if (r.queue_id) inQueue += 1;
+      else arrived += 1;
+    }
+    return { registered: activeRows.length, arrived, inQueue };
+  }, [activeRows]);
 
   const excludedRosterPlayerIds = useMemo(
     () =>
@@ -398,6 +421,7 @@ export function SessionPlayersPanel({
       return;
     }
     setBusyId(row.id);
+    const early = isEarlyCheckIn(session);
     try {
       if (isDemoMode) {
         setRows((prev) =>
@@ -407,24 +431,62 @@ export function SessionPlayersPanel({
                   ...r,
                   status: "checked_in",
                   checked_in_at: new Date().toISOString(),
-                  queue_id: `q-${Date.now()}`,
+                  queue_id: early ? null : `q-${Date.now()}`,
                 }
               : r
           )
         );
-        toast.success(`${row.full_name} checked in`);
+        toast.success(
+          early
+            ? `${row.full_name} arrived — joins the queue when the session opens`
+            : `${row.full_name} checked in`
+        );
         await notifyChanged();
         return;
       }
       const { createClient } = await import("@/lib/supabase/client");
       const supabase = createClient();
-      await checkInRegistration(supabase, row.id);
+      const updated = await checkInRegistration(supabase, row.id);
       await loadLive();
-      toast.success(`${row.full_name} checked in`);
+      toast.success(
+        updated?.queue_id
+          ? `${row.full_name} checked in`
+          : `${row.full_name} arrived — joins the queue when the session opens`
+      );
       await notifyChanged();
     } catch (err) {
       const message =
         err instanceof Error ? err.message : "Failed to check in";
+      toast.error(message);
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const undoCheckIn = async (row: OpenPlayRegistrationRow) => {
+    setBusyId(row.id);
+    try {
+      if (isDemoMode) {
+        setRows((prev) =>
+          prev.map((r) =>
+            r.id === row.id
+              ? { ...r, status: "registered", checked_in_at: null }
+              : r
+          )
+        );
+        toast.success(`Check-in undone for ${row.full_name}`);
+        await notifyChanged();
+        return;
+      }
+      const { createClient } = await import("@/lib/supabase/client");
+      const supabase = createClient();
+      await undoRegistrationCheckIn(supabase, row.id);
+      await loadLive();
+      toast.success(`Check-in undone for ${row.full_name}`);
+      await notifyChanged();
+    } catch (err) {
+      const message =
+        err instanceof Error ? err.message : "Failed to undo check-in";
       toast.error(message);
     } finally {
       setBusyId(null);
@@ -494,11 +556,14 @@ export function SessionPlayersPanel({
             Session players
           </CardTitle>
           <p className="mt-1 text-xs text-muted-foreground">
-            {session.status} · max {session.max_players} · {activeRows.length}{" "}
-            on roster
+            {session.status} · max {session.max_players} ·{" "}
+            {rosterCounts.registered} registered · {rosterCounts.arrived} arrived
+            · {rosterCounts.inQueue} in queue
             {!canCheckIn(session)
-              ? " · check-in opens 10 minutes before start"
-              : " · check-in available"}
+              ? " · check-in closed"
+              : isEarlyCheckIn(session)
+                ? " · early check-in (joins queue at start)"
+                : " · check-in available"}
           </p>
         </div>
         <div className="flex shrink-0 items-center gap-2">
@@ -548,6 +613,7 @@ export function SessionPlayersPanel({
                 {activeRows.map((row) => {
                   const checkedIn = row.status === "checked_in";
                   const inQueue = Boolean(row.queue_id) && checkedIn;
+                  const arrived = checkedIn && !row.queue_id;
                   return (
                     <tr
                       key={row.id}
@@ -565,16 +631,31 @@ export function SessionPlayersPanel({
                         <StatusIcon ok={row.paid} label={row.paid ? "Paid" : "Unpaid"} />
                       </td>
                       <td className="px-3 py-2.5 text-center">
-                        <StatusIcon
-                          ok={checkedIn}
-                          label={checkedIn ? "Yes" : "No"}
-                        />
+                        {arrived ? (
+                          <Badge variant="warning" className="text-[10px]">
+                            Arrived
+                            {row.checked_in_at
+                              ? ` ${arrivedTimeFormatter.format(new Date(row.checked_in_at))}`
+                              : ""}
+                          </Badge>
+                        ) : (
+                          <StatusIcon
+                            ok={checkedIn}
+                            label={checkedIn ? "Yes" : "No"}
+                          />
+                        )}
                       </td>
                       <td className="px-3 py-2.5 text-center">
-                        <StatusIcon
-                          ok={inQueue}
-                          label={inQueue ? "Waiting" : "—"}
-                        />
+                        {arrived ? (
+                          <span className="text-[11px] text-muted-foreground">
+                            Joins at start
+                          </span>
+                        ) : (
+                          <StatusIcon
+                            ok={inQueue}
+                            label={inQueue ? "Waiting" : "—"}
+                          />
+                        )}
                       </td>
                       <td className="px-3 py-2.5">
                         <div className="flex flex-wrap justify-end gap-1">
@@ -598,10 +679,12 @@ export function SessionPlayersPanel({
                                 disabled={busyId === row.id || !canCheckIn(session)}
                                 title={
                                   !canCheckIn(session)
-                                    ? "Check-in opens 10 minutes before start"
-                                    : row.paid
-                                      ? undefined
-                                      : "Collect payment anytime — pay before or after play"
+                                    ? "Session has ended"
+                                    : isEarlyCheckIn(session)
+                                      ? "Early check-in — joins the queue when the session opens"
+                                      : row.paid
+                                        ? undefined
+                                        : "Collect payment anytime — pay before or after play"
                                 }
                                 onClick={() => void checkIn(row)}
                               >
@@ -620,6 +703,33 @@ export function SessionPlayersPanel({
                                 onClick={() => void removeRow(row)}
                               >
                                 Remove
+                              </Button>
+                            </>
+                          ) : arrived ? (
+                            <>
+                              {!row.paid ? (
+                                <Button
+                                  size="sm"
+                                  variant="outline"
+                                  className="h-8"
+                                  disabled={busyId === row.id}
+                                  onClick={() => setPayingRow(row)}
+                                >
+                                  <Banknote className="h-3.5 w-3.5" />
+                                  Pay
+                                </Button>
+                              ) : null}
+                              <Button
+                                size="sm"
+                                variant="ghost"
+                                className="h-8"
+                                disabled={busyId === row.id}
+                                onClick={() => void undoCheckIn(row)}
+                              >
+                                {busyId === row.id ? (
+                                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                                ) : null}
+                                Undo check-in
                               </Button>
                             </>
                           ) : checkedIn && row.queue_id ? (
@@ -744,6 +854,8 @@ export function SessionPlayersPanel({
           if (!open) setPayingRow(null);
         }}
         playerName={payingRow?.full_name ?? ""}
+        playerId={payingRow?.walk_in_id ?? null}
+        profileId={payingRow?.profile_id ?? null}
         feeCents={payingRow?.fee_cents ?? 0}
         confirming={confirmingPay}
         onConfirm={collectPayment}

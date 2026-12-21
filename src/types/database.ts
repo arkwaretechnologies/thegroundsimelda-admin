@@ -1347,6 +1347,7 @@ export type Database = {
           nfc_keychain_uid: string | null
           nickname: string | null
           phone: string | null
+          profile_id: string | null
           skill_level: Database["public"]["Enums"]["skill_level"] | null
           updated_at: string
         }
@@ -1363,6 +1364,7 @@ export type Database = {
           nfc_keychain_uid?: string | null
           nickname?: string | null
           phone?: string | null
+          profile_id?: string | null
           skill_level?: Database["public"]["Enums"]["skill_level"] | null
           updated_at?: string
         }
@@ -1379,6 +1381,7 @@ export type Database = {
           nfc_keychain_uid?: string | null
           nickname?: string | null
           phone?: string | null
+          profile_id?: string | null
           skill_level?: Database["public"]["Enums"]["skill_level"] | null
           updated_at?: string
         }
@@ -3167,6 +3170,10 @@ export type Database = {
         Returns: string
       }
       get_admin_role: { Args: never; Returns: string }
+      get_player_by_keychain: {
+        Args: { p_branch_id: string; p_candidates: string[] }
+        Returns: Json
+      }
       get_default_service_price: {
         Args: {
           p_branch_id: string
@@ -3317,6 +3324,19 @@ export type Database = {
           p_walk_in_label?: string | null
         }
         Returns: Database["public"]["Tables"]["bookings"]["Row"]
+      }
+      staff_create_booking_for_player: {
+        Args: {
+          p_court_id: string
+          p_starts_at: string
+          p_ends_at: string
+          p_player_id: string
+        }
+        Returns: Database["public"]["Tables"]["bookings"]["Row"]
+      }
+      staff_open_play_fee_for_player: {
+        Args: { p_session_id: string; p_player_id: string }
+        Returns: number
       }
       staff_delete_court_blocks: {
         Args: { p_block_ids: string[] }
@@ -3699,6 +3719,16 @@ export type Database = {
         Returns: Database["public"]["Tables"]["open_play_matches"]["Row"]
       }
       try_matchmake: { Args: { p_session_id: string }; Returns: number }
+      undo_open_play_checkin: {
+        Args: { p_registration_id: string }
+        Returns: Database["public"]["Tables"]["open_play_registrations"]["Row"]
+        SetofOptions: {
+          from: "*"
+          to: "open_play_registrations"
+          isOneToOne: true
+          isSetofReturn: false
+        }
+      }
       tv_court_match_board: {
         Args: { p_branch_id?: string }
         Returns: {
@@ -3951,6 +3981,7 @@ export type Database = {
         | "other"
         | "pay_at_venue"
         | "gcash"
+        | "wallet"
       walk_in_product: "open_play" | "exclusive"
       wallet_topup_status: "pending" | "paid" | "failed" | "expired"
       wallet_tx_status:
@@ -4167,6 +4198,7 @@ export const Constants = {
         "other",
         "pay_at_venue",
         "gcash",
+        "wallet",
       ],
       walk_in_product: ["open_play", "exclusive"],
       wallet_topup_status: ["pending", "paid", "failed", "expired"],

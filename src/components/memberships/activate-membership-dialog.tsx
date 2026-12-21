@@ -23,17 +23,20 @@ import {
   type MembershipSlotStatus,
 } from "@/lib/membership/offer";
 import { pesosToCents } from "@/lib/money";
-import { formatCurrency } from "@/lib/utils";
 import {
+  getBranchMembershipSettings,
   getMembershipOfferPriceCents,
   getMembershipSlotStatus,
   listMembershipPlans,
   staffActivateMembership,
+  staffActivateMembershipForPlayer,
   type MembershipPlanRow,
   type StaffMembershipPaymentMode,
 } from "@/services/memberships";
-import { listMembers } from "@/services/members";
-import type { Member } from "@/types";
+import type { BranchMembershipSettings } from "@/lib/membership/offer";
+import { listPlayersForMembership } from "@/services/players";
+import { playerListDisplayName } from "@/components/open-play/player-form-fields";
+import type { Member, OpenPlayPlayer } from "@/types";
 import type { Database } from "@/types/database";
 
 type PaymentMethod = Database["public"]["Enums"]["walk_in_payment_method"];
@@ -50,7 +53,8 @@ export function ActivateMembershipDialog({
   onOpenChange,
   branchId,
   isDemoMode,
-  initialMember,
+  initialPlayer = null,
+  initialMember = null,
   intent = "activate",
   onActivated,
 }: {
@@ -58,17 +62,22 @@ export function ActivateMembershipDialog({
   onOpenChange: (open: boolean) => void;
   branchId: string | undefined;
   isDemoMode: boolean;
+  /** When set, pre-fills and locks this player from the branch players directory. */
+  initialPlayer?: OpenPlayPlayer | null;
+  /** Fallback for profile-only renew flows when no player row is linked yet. */
   initialMember?: Pick<Member, "id" | "full_name"> | null;
   intent?: "activate" | "renew";
   onActivated?: () => void | Promise<void>;
 }) {
-  const [members, setMembers] = useState<Member[]>([]);
+  const [players, setPlayers] = useState<OpenPlayPlayer[]>([]);
   const [plans, setPlans] = useState<MembershipPlanRow[]>([]);
   const [slots, setSlots] = useState<MembershipSlotStatus | null>(null);
+  const [offerSettings, setOfferSettings] =
+    useState<BranchMembershipSettings | null>(null);
   const [loading, setLoading] = useState(false);
   const [submitting, setSubmitting] = useState(false);
 
-  const [memberId, setMemberId] = useState("");
+  const [playerId, setPlayerId] = useState("");
   const [planId, setPlanId] = useState("");
   const [paymentMode, setPaymentMode] =
     useState<StaffMembershipPaymentMode>("desk");
@@ -77,23 +86,23 @@ export function ActivateMembershipDialog({
   const [bypassCap, setBypassCap] = useState(false);
   const [notes, setNotes] = useState("");
   const [quoteCents, setQuoteCents] = useState<number | null>(null);
-  const [walletBalanceCents, setWalletBalanceCents] = useState<number | null>(
-    null
-  );
 
-  const lockedMember = Boolean(initialMember?.id);
+  const lockedDisplayName = initialPlayer
+    ? playerListDisplayName(initialPlayer)
+    : initialMember
+      ? initialMember.full_name
+      : null;
+  const lockedMember = Boolean(lockedDisplayName);
 
-  const selectedMember = useMemo(() => {
-    const fromList = members.find((m) => m.id === memberId);
+  const selectedPlayer = useMemo(() => {
+    const fromList = players.find((p) => p.id === playerId);
     if (fromList) return fromList;
-    if (initialMember && memberId === initialMember.id) {
-      return {
-        id: initialMember.id,
-        full_name: initialMember.full_name,
-      } as Member;
-    }
+    if (initialPlayer && playerId === initialPlayer.id) return initialPlayer;
     return null;
-  }, [members, memberId, initialMember]);
+  }, [players, playerId, initialPlayer]);
+
+  const resolvedProfileId =
+    selectedPlayer?.profile_id ?? initialMember?.id ?? null;
 
   const selectedPlan = useMemo(
     () => plans.find((p) => p.id === planId) ?? null,
@@ -102,7 +111,7 @@ export function ActivateMembershipDialog({
 
   useEffect(() => {
     if (!open) return;
-    setMemberId(initialMember?.id ?? "");
+    setPlayerId(initialPlayer?.id ?? "");
     setPlanId("");
     setPaymentMode("desk");
     setPaymentMethod("cash");
@@ -110,7 +119,7 @@ export function ActivateMembershipDialog({
     setBypassCap(false);
     setNotes("");
     setQuoteCents(null);
-  }, [open, initialMember]);
+  }, [open, initialPlayer, initialMember]);
 
   useEffect(() => {
     if (!open || !branchId || isDemoMode) return;
@@ -123,43 +132,26 @@ export function ActivateMembershipDialog({
       try {
         const { createClient } = await import("@/lib/supabase/client");
         const supabase = createClient();
-        const [memberRows, planRows, slotStatus] = await Promise.all([
-          listMembers(supabase, { branchId: bid, pageSize: 300 }).then((r) => r.data),
-          listMembershipPlans(supabase, bid),
-          getMembershipSlotStatus(supabase, bid),
-        ]);
+        const [playerRows, planRows, slotStatus, membershipSettings] =
+          await Promise.all([
+            lockedMember
+              ? Promise.resolve<OpenPlayPlayer[]>([])
+              : listPlayersForMembership(supabase, bid),
+            listMembershipPlans(supabase, bid),
+            getMembershipSlotStatus(supabase, bid),
+            getBranchMembershipSettings(supabase, bid),
+          ]);
         if (cancelled) return;
-        const mergedMembers =
-          initialMember &&
-          !memberRows.some((m) => m.id === initialMember.id)
-            ? [
-                {
-                  id: initialMember.id,
-                  branch_id: bid,
-                  member_code: initialMember.id.slice(0, 8).toUpperCase(),
-                  full_name: initialMember.full_name,
-                  email: null,
-                  phone: null,
-                  avatar_url: null,
-                  date_of_birth: null,
-                  gender: null,
-                  status: "active" as const,
-                  rfid_tag: null,
-                  elo_rating: 0,
-                  wallet_balance: 0,
-                  notes: null,
-                  joined_at: new Date().toISOString(),
-                  created_at: new Date().toISOString(),
-                  updated_at: new Date().toISOString(),
-                },
-                ...memberRows,
-              ]
-            : memberRows;
-        setMembers(mergedMembers);
+        const mergedPlayers =
+          initialPlayer && !playerRows.some((p) => p.id === initialPlayer.id)
+            ? [initialPlayer, ...playerRows]
+            : playerRows;
+        setPlayers(mergedPlayers);
         setPlans(planRows);
         setSlots(slotStatus);
-        if (initialMember?.id) {
-          setMemberId(initialMember.id);
+        setOfferSettings(membershipSettings);
+        if (initialPlayer?.id) {
+          setPlayerId(initialPlayer.id);
         }
         if (planRows.length === 1) {
           setPlanId(planRows[0].id);
@@ -177,11 +169,28 @@ export function ActivateMembershipDialog({
     return () => {
       cancelled = true;
     };
-  }, [open, branchId, isDemoMode, initialMember]);
+  }, [open, branchId, isDemoMode, initialPlayer, lockedMember]);
 
   useEffect(() => {
-    if (!open || !branchId || isDemoMode || !memberId || !planId) {
+    if (!open || !branchId || isDemoMode || !planId) {
       setQuoteCents(null);
+      return;
+    }
+
+    if (!resolvedProfileId) {
+      if (
+        offerSettings?.membership_offer_enabled &&
+        offerSettings.membership_monthly_plan_id &&
+        selectedPlan &&
+        selectedPlan.id === offerSettings.membership_monthly_plan_id &&
+        selectedPlan.interval === "monthly"
+      ) {
+        setQuoteCents(offerSettings.membership_initial_cents);
+      } else {
+        setQuoteCents(
+          selectedPlan ? Math.round(Number(selectedPlan.price) * 100) : null
+        );
+      }
       return;
     }
 
@@ -193,7 +202,7 @@ export function ActivateMembershipDialog({
         const supabase = createClient();
         const cents = await getMembershipOfferPriceCents(
           supabase,
-          memberId,
+          resolvedProfileId,
           branchId
         );
         if (cancelled) return;
@@ -212,34 +221,15 @@ export function ActivateMembershipDialog({
     return () => {
       cancelled = true;
     };
-  }, [open, branchId, isDemoMode, memberId, planId, selectedPlan]);
-
-  useEffect(() => {
-    if (!memberId || isDemoMode) {
-      setWalletBalanceCents(null);
-      return;
-    }
-    let cancelled = false;
-    void (async () => {
-      try {
-        const { createClient } = await import("@/lib/supabase/client");
-        const supabase = createClient();
-        const { data } = await supabase
-          .from("wallets")
-          .select("balance_cents")
-          .eq("profile_id", memberId)
-          .maybeSingle();
-        if (!cancelled) {
-          setWalletBalanceCents(data?.balance_cents ?? 0);
-        }
-      } catch {
-        if (!cancelled) setWalletBalanceCents(null);
-      }
-    })();
-    return () => {
-      cancelled = true;
-    };
-  }, [memberId, isDemoMode]);
+  }, [
+    open,
+    branchId,
+    isDemoMode,
+    resolvedProfileId,
+    planId,
+    selectedPlan,
+    offerSettings,
+  ]);
 
   const feeCents =
     paymentMode === "comp" ? 0 : (quoteCents ?? 0);
@@ -247,16 +237,19 @@ export function ActivateMembershipDialog({
   const slotsFull =
     membershipIsSlotsLimited(slots) &&
     slots != null &&
-  !slots.accepting_new &&
+    !slots.accepting_new &&
     !bypassCap;
 
+  const hasTarget = Boolean(playerId || initialMember?.id);
+
   const canSubmit =
-    Boolean(memberId && planId && branchId) &&
+    Boolean(hasTarget && planId && branchId) &&
     !submitting &&
     !slotsFull &&
     (paymentMode !== "desk" ||
       feeCents <= 0 ||
-      (paymentMethod !== "cash" || (amountGivenPesos.trim() !== "" && tenderedCents >= feeCents)));
+      (paymentMethod !== "cash" ||
+        (amountGivenPesos.trim() !== "" && tenderedCents >= feeCents)));
 
   async function handleSubmit() {
     if (!canSubmit || !branchId) return;
@@ -271,21 +264,40 @@ export function ActivateMembershipDialog({
     try {
       const { createClient } = await import("@/lib/supabase/client");
       const supabase = createClient();
-      await staffActivateMembership(supabase, {
-        profileId: memberId,
-        planId,
-        paymentMode,
-        paymentMethod: paymentMode === "desk" ? paymentMethod : undefined,
-        amountTenderedCents:
-          paymentMode === "desk" && paymentMethod === "cash"
-            ? tenderedCents
-            : undefined,
-        bypassCap,
-        notes: notes.trim() || null,
-      });
-      toast.success(
-        `Membership activated for ${selectedMember?.full_name ?? "member"}`
-      );
+      const targetName =
+        (selectedPlayer ? playerListDisplayName(selectedPlayer) : null) ??
+        lockedDisplayName ??
+        "member";
+
+      if (playerId) {
+        await staffActivateMembershipForPlayer(supabase, {
+          playerId,
+          planId,
+          paymentMode,
+          paymentMethod: paymentMode === "desk" ? paymentMethod : undefined,
+          amountTenderedCents:
+            paymentMode === "desk" && paymentMethod === "cash"
+              ? tenderedCents
+              : undefined,
+          bypassCap,
+          notes: notes.trim() || null,
+        });
+      } else if (initialMember?.id) {
+        await staffActivateMembership(supabase, {
+          profileId: initialMember.id,
+          planId,
+          paymentMode,
+          paymentMethod: paymentMode === "desk" ? paymentMethod : undefined,
+          amountTenderedCents:
+            paymentMode === "desk" && paymentMethod === "cash"
+              ? tenderedCents
+              : undefined,
+          bypassCap,
+          notes: notes.trim() || null,
+        });
+      }
+
+      toast.success(`Membership activated for ${targetName}`);
       onOpenChange(false);
       await onActivated?.();
     } catch (err) {
@@ -304,8 +316,7 @@ export function ActivateMembershipDialog({
             {intent === "renew" ? "Renew membership" : "Activate membership"}
           </DialogTitle>
           <DialogDescription>
-            Turn on a plan for a member at the desk (wallet, cash/card, or comp).
-            Walk-in players need a member account first.
+            Turn on a plan for a player at the desk (cash/card/GCash or comp).
           </DialogDescription>
         </DialogHeader>
 
@@ -327,25 +338,27 @@ export function ActivateMembershipDialog({
 
             <div className="space-y-1.5">
               <Label htmlFor="activate-member">Member</Label>
-              {lockedMember && initialMember ? (
+              {lockedMember && lockedDisplayName ? (
                 <div
                   id="activate-member"
                   className="flex h-10 items-center rounded-md border border-input bg-muted/40 px-3 text-sm font-medium"
                 >
-                  {initialMember.full_name}
+                  {lockedDisplayName}
                 </div>
               ) : (
                 <select
                   id="activate-member"
                   className="flex h-10 w-full rounded-md border border-input bg-background px-3 text-sm"
-                  value={memberId}
-                  onChange={(e) => setMemberId(e.target.value)}
+                  value={playerId}
+                  onChange={(e) => setPlayerId(e.target.value)}
                 >
                   <option value="">Select member…</option>
-                  {members.map((m) => (
-                    <option key={m.id} value={m.id}>
-                      {m.full_name}
-                      {m.member_code ? ` (${m.member_code})` : ""}
+                  {players.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {playerListDisplayName(p)}
+                      {p.nickname?.trim() && p.nickname.trim() !== p.full_name
+                        ? ` (${p.full_name})`
+                        : ""}
                     </option>
                   ))}
                 </select>
@@ -370,20 +383,15 @@ export function ActivateMembershipDialog({
             </div>
 
             {feeCents > 0 || paymentMode === "comp" ? (
-              <FeeSummary
-                feeCents={feeCents}
-                walletBalanceCents={walletBalanceCents}
-                paymentMode={paymentMode}
-              />
+              <FeeSummary feeCents={feeCents} />
             ) : null}
 
             <div className="space-y-1.5">
               <Label>Payment</Label>
-              <div className="grid grid-cols-3 gap-2">
+              <div className="grid grid-cols-2 gap-2">
                 {(
                   [
                     ["desk", "Desk"],
-                    ["wallet", "Wallet"],
                     ["comp", "Comp"],
                   ] as const
                 ).map(([mode, label]) => (
@@ -471,26 +479,13 @@ export function ActivateMembershipDialog({
   );
 }
 
-function FeeSummary({
-  feeCents,
-  walletBalanceCents,
-  paymentMode,
-}: {
-  feeCents: number;
-  walletBalanceCents: number | null;
-  paymentMode: StaffMembershipPaymentMode;
-}) {
+function FeeSummary({ feeCents }: { feeCents: number }) {
   return (
     <div className="rounded-xl border bg-muted/30 px-4 py-3 text-sm">
       <p className="text-muted-foreground">Fee for this activation</p>
       <p className="text-xl font-semibold tabular-nums">
         {formatOfferPrice(feeCents)}
       </p>
-      {paymentMode === "wallet" && walletBalanceCents != null ? (
-        <p className="mt-1 text-xs text-muted-foreground">
-          Wallet balance: {formatCurrency(walletBalanceCents / 100)}
-        </p>
-      ) : null}
     </div>
   );
 }

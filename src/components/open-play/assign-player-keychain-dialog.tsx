@@ -22,6 +22,34 @@ import {
 import type { OpenPlayPlayer } from "@/types";
 import { playerListDisplayName } from "@/components/open-play/player-form-fields";
 
+function keychainErrorMessage(err: unknown, fallback: string): string {
+  const raw =
+    err instanceof Error
+      ? err.message
+      : typeof err === "object" &&
+          err !== null &&
+          "message" in err &&
+          typeof (err as { message: unknown }).message === "string"
+        ? (err as { message: string }).message
+        : fallback;
+  if (/already assigned to another player/i.test(raw)) {
+    return "This keychain is already assigned to another player at this branch.";
+  }
+  if (/nfc keychain uid is required/i.test(raw)) {
+    return "Enter or scan a keychain UID first.";
+  }
+  if (/player not found/i.test(raw)) {
+    return "Player not found for this branch.";
+  }
+  if (/staff only/i.test(raw)) {
+    return "You need staff access for this branch to assign keychains.";
+  }
+  if (/unique|duplicate key/i.test(raw)) {
+    return "This keychain UID is already in use.";
+  }
+  return raw.trim() || fallback;
+}
+
 export function AssignPlayerKeychainDialog({
   open,
   onOpenChange,
@@ -83,9 +111,9 @@ export function AssignPlayerKeychainDialog({
       toast.success(`Keychain assigned to ${displayName}`);
       close();
     } catch (err) {
-      const message =
-        err instanceof Error ? err.message : "Could not assign keychain";
-      toast.error(message);
+      toast.error(
+        keychainErrorMessage(err, "Could not assign keychain")
+      );
     } finally {
       setSaving(false);
     }
@@ -107,9 +135,9 @@ export function AssignPlayerKeychainDialog({
       toast.success(`Keychain cleared for ${displayName}`);
       close();
     } catch (err) {
-      const message =
-        err instanceof Error ? err.message : "Could not clear keychain";
-      toast.error(message);
+      toast.error(
+        keychainErrorMessage(err, "Could not clear keychain")
+      );
     } finally {
       setSaving(false);
     }

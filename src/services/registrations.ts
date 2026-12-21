@@ -108,6 +108,17 @@ export async function checkInRegistration(
   return data as OpenPlayRegistrationRow;
 }
 
+export async function undoRegistrationCheckIn(
+  client: Client,
+  registrationId: string
+) {
+  const { data, error } = await client.rpc("undo_open_play_checkin", {
+    p_registration_id: registrationId,
+  });
+  if (error) throw error;
+  return data as OpenPlayRegistrationRow;
+}
+
 export async function payRegistration(
   client: Client,
   registrationId: string,

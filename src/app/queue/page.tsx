@@ -70,6 +70,7 @@ import { useAuthStore } from "@/store";
 import type { Court, Match, OpenPlayPlayer, QueueEntry } from "@/types";
 import { BranchSelect } from "@/components/shared/branch-select";
 import { OpenPlaySessionSetup } from "@/components/queue/open-play-session-setup";
+import { QueueDaySessions } from "@/components/queue/queue-day-sessions";
 import { SessionPlayersPanel } from "@/components/open-play/session-players-panel";
 import { ManualMatchPlayerSelect } from "@/components/open-play/manual-match-player-select";
 import type { OpenPlayPaymentResult } from "@/components/open-play/open-play-payment-dialog";
@@ -87,7 +88,8 @@ import {
   generateMatch,
   listActiveMatches,
   listQueue,
-  listSelectableOpenPlaySessions,
+  listQueueSessionsForDate,
+  manilaDateString,
   mapLiveQueueToEntry,
   pickDefaultQueueSession,
   startOpenPlayMatchmaking,
@@ -260,6 +262,7 @@ export default function QueuePage() {
   const [activeLane, setActiveLane] = useState<string>("main");
   const [sessionId, setSessionId] = useState<string | null>(null);
   const [queueSessions, setQueueSessions] = useState<QueueSessionCard[]>([]);
+  const [selectedDate, setSelectedDate] = useState(() => manilaDateString(0));
   const [loadingQueue, setLoadingQueue] = useState(true);
   const [adding, setAdding] = useState(false);
   const [generating, setGenerating] = useState(false);
@@ -293,6 +296,20 @@ export default function QueuePage() {
     () => queueSessions.find((s) => s.id === sessionId) ?? null,
     [queueSessions, sessionId]
   );
+  const selectedSessionOpen = isDemoMode || selectedSession?.status === "open";
+
+  useEffect(() => {
+    if (isDemoMode || !selectedSession || selectedSession.status !== "scheduled") {
+      return;
+    }
+    const msUntilStart = new Date(selectedSession.starts_at).getTime() - Date.now();
+    if (msUntilStart > 24 * 60 * 60 * 1000) return;
+    const handle = window.setTimeout(() => {
+      void loadLiveQueue(selectedSession.id).catch(() => undefined);
+    }, Math.max(msUntilStart, 0) + 2000);
+    return () => window.clearTimeout(handle);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isDemoMode, selectedSession?.id, selectedSession?.status, selectedSession?.starts_at]);
 
   const matchmakingActive = useMemo(
     () =>
@@ -361,7 +378,10 @@ export default function QueuePage() {
     setActiveMatches(matches);
   }
 
-  async function loadLiveQueue(preferredSessionId?: string | null) {
+  async function loadLiveQueue(
+    preferredSessionId?: string | null,
+    date: string = selectedDate
+  ) {
     const { createClient } = await import("@/lib/supabase/client");
     const supabase = createClient();
     if (!branch?.id) {
@@ -373,7 +393,7 @@ export default function QueuePage() {
     }
 
     const [sessions, courtRows] = await Promise.all([
-      listSelectableOpenPlaySessions(supabase, branch.id),
+      listQueueSessionsForDate(supabase, branch.id, date),
       listCourts(supabase, branch.id),
     ]);
     setQueueSessions(sessions);
@@ -399,7 +419,7 @@ export default function QueuePage() {
     );
     syncSelectedCourt(courtRows, assigned);
 
-    if (!activeId) {
+    if (!activeId || preferred?.status !== "open") {
       setQueue([]);
       setActiveMatches([]);
       return;
@@ -427,6 +447,12 @@ export default function QueuePage() {
 
     if (isDemoMode) {
       setQueue(enrichDemoQueue(DEMO_QUEUE));
+      setActiveMatches([]);
+      return;
+    }
+
+    if (next.status !== "open") {
+      setQueue([]);
       setActiveMatches([]);
       return;
     }
@@ -563,7 +589,7 @@ export default function QueuePage() {
 
       setLoadingQueue(true);
       try {
-        await loadLiveQueue();
+        await loadLiveQueue(null, selectedDate);
       } catch (err) {
         const message =
           err instanceof Error ? err.message : "Failed to load queue";
@@ -585,7 +611,7 @@ export default function QueuePage() {
       cancelled = true;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isDemoMode, branch?.id]);
+  }, [isDemoMode, branch?.id, selectedDate]);
 
   const waitingAll = useMemo(
     () =>
@@ -1738,7 +1764,7 @@ export default function QueuePage() {
             </Button>
             <Button
               onClick={() => void handleAutoMatch()}
-              disabled={!canGenerate || paused || generating}
+              disabled={!canGenerate || paused || generating || !selectedSessionOpen}
             >
               {generating ? (
                 <Loader2 className="h-4 w-4 animate-spin" />
@@ -1751,10 +1777,23 @@ export default function QueuePage() {
         }
       />
 
-      <OpenPlaySessionSetup
+      <QueueDaySessions
+        date={selectedDate}
+        onDateChange={(next) => {
+          if (next === selectedDate) return;
+          setSessionId(null);
+          setQueueSessions([]);
+          setQueue([]);
+          setActiveMatches([]);
+          setSelectedDate(next);
+        }}
         sessions={queueSessions}
         sessionId={sessionId}
         onSelectSession={selectQueueSession}
+        loading={loadingQueue}
+      />
+
+      <OpenPlaySessionSetup
         selectedSession={selectedSession}
         openPlayCourts={openPlayCourts}
         assignedCourtDraft={assignedCourtDraft}
@@ -1771,7 +1810,7 @@ export default function QueuePage() {
           <SessionPlayersPanel
             key={selectedSession.id}
             session={selectedSession}
-            queueEnabled={Boolean(sessionId)}
+            queueEnabled={Boolean(sessionId) && selectedSessionOpen}
             matchingStyle={matchingStyle}
             lanes={lanes}
             onAddPlayerToQueue={handleAddPlayerToQueue}

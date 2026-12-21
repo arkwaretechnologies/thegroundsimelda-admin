@@ -276,6 +276,42 @@ export async function staffActivateMembership(
   return data as MembershipRow;
 }
 
+export async function staffActivateMembershipForPlayer(
+  client: Client,
+  input: {
+    playerId: string;
+    planId: string;
+    paymentMode: StaffMembershipPaymentMode;
+    paymentMethod?: Database["public"]["Enums"]["walk_in_payment_method"];
+    amountTenderedCents?: number | null;
+    bypassCap?: boolean;
+    notes?: string | null;
+  }
+) {
+  const res = await fetch("/api/players/ensure-profile", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ playerId: input.playerId }),
+  });
+  const payload = (await res.json()) as {
+    profileId?: string;
+    error?: string;
+  };
+  if (!res.ok || !payload.profileId) {
+    throw new Error(payload.error ?? "Could not prepare player profile");
+  }
+
+  return staffActivateMembership(client, {
+    profileId: payload.profileId,
+    planId: input.planId,
+    paymentMode: input.paymentMode,
+    paymentMethod: input.paymentMethod,
+    amountTenderedCents: input.amountTenderedCents,
+    bypassCap: input.bypassCap,
+    notes: input.notes,
+  });
+}
+
 export function planPerksList(perks: unknown): string[] {
   return perksFromJson(perks);
 }

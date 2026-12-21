@@ -57,6 +57,17 @@ async function ensureMemberProfile(
     .from("profiles")
     .upsert(payload, { onConflict: "id" });
   if (error) throw error;
+
+  const email = body.email.trim().toLowerCase();
+  if (email) {
+    await admin
+      .from("players")
+      .update({ profile_id: userId, updated_at: new Date().toISOString() })
+      .eq("branch_id", body.branchId)
+      .ilike("email", email)
+      .is("profile_id", null)
+      .is("deleted_at", null);
+  }
 }
 
 export async function POST(request: Request) {

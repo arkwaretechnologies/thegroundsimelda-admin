@@ -2,9 +2,82 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 import type { Database } from "@/types/database";
 import type { OpenPlayPlayer } from "@/types";
 import type { SkillLevel } from "@/lib/constants";
+import { nfcUidCandidates } from "@/lib/nfc-uid";
 
 type Client = SupabaseClient<Database>;
 type PlayerRow = Database["public"]["Tables"]["players"]["Row"];
+
+export type KeychainMembership = {
+  id: string;
+  plan_name: string | null;
+  starts_at: string;
+  ends_at: string;
+};
+
+export type KeychainRegistration = {
+  registration_id: string;
+  session_id: string;
+  status: "registered" | "checked_in";
+  in_queue: boolean;
+  paid: boolean;
+  fee_cents: number;
+};
+
+export type KeychainPlayerProfile = {
+  player: OpenPlayPlayer;
+  membership_status: "active" | "expired" | "none";
+  membership: KeychainMembership | null;
+  free_plays_per_day: number;
+  free_plays_used_today: number;
+  free_plays_left_today: number;
+  today_registrations: KeychainRegistration[];
+};
+
+export async function getPlayerByKeychain(
+  client: Client,
+  branchId: string,
+  rawUid: string
+): Promise<KeychainPlayerProfile | null> {
+  const candidates = nfcUidCandidates(rawUid);
+  if (candidates.length === 0) return null;
+  const { data, error } = await client.rpc("get_player_by_keychain", {
+    p_branch_id: branchId,
+    p_candidates: candidates,
+  });
+  if (error) throw error;
+  if (!data) return null;
+  const result = data as unknown as Omit<KeychainPlayerProfile, "player"> & {
+    player: PlayerRow;
+  };
+  return { ...result, player: mapPlayerRow(result.player) };
+}
+
+export async function getOpenPlayFeeForPlayer(
+  client: Client,
+  sessionId: string,
+  playerId: string
+): Promise<number> {
+  const { data, error } = await client.rpc("staff_open_play_fee_for_player", {
+    p_session_id: sessionId,
+    p_player_id: playerId,
+  });
+  if (error) throw error;
+  return Number(data ?? 0);
+}
+
+export async function bookCourtForPlayer(
+  client: Client,
+  input: { courtId: string; startsAt: string; endsAt: string; playerId: string }
+) {
+  const { data, error } = await client.rpc("staff_create_booking_for_player", {
+    p_court_id: input.courtId,
+    p_starts_at: input.startsAt,
+    p_ends_at: input.endsAt,
+    p_player_id: input.playerId,
+  });
+  if (error) throw new Error(error.message);
+  return data;
+}
 
 export type PlayerInput = {
   fullName: string;
@@ -27,6 +100,7 @@ export function mapPlayerRow(row: PlayerRow): OpenPlayPlayer {
     phone: row.phone ?? null,
     email: row.email ?? null,
     nfc_keychain_uid: row.nfc_keychain_uid ?? null,
+    profile_id: row.profile_id ?? null,
     created_at: row.created_at,
     updated_at: row.updated_at,
     deleted_at: row.deleted_at ?? null,
@@ -75,6 +149,36 @@ export async function searchPlayers(
     pageSize,
     totalPages: Math.max(1, Math.ceil(total / pageSize)),
   };
+}
+
+export async function listPlayersForMembership(
+  client: Client,
+  branchId: string
+): Promise<OpenPlayPlayer[]> {
+  const { data, error } = await client.rpc("search_open_play_players", {
+    p_branch_id: branchId,
+    p_query: "",
+    p_limit: 100,
+    p_offset: 0,
+  });
+  if (error) throw error;
+  return ((data ?? []) as PlayerRow[]).map(mapPlayerRow);
+}
+
+export async function findPlayerByProfileId(
+  client: Client,
+  branchId: string,
+  profileId: string
+): Promise<OpenPlayPlayer | null> {
+  const { data, error } = await client
+    .from("players")
+    .select("*")
+    .eq("branch_id", branchId)
+    .eq("profile_id", profileId)
+    .is("deleted_at", null)
+    .maybeSingle();
+  if (error || !data) return null;
+  return mapPlayerRow(data as PlayerRow);
 }
 
 export async function createPlayer(
@@ -134,6 +238,30 @@ export async function resolveMemberForPlayer(
   return data.member ?? null;
 }
 
+/** Resolve linked member profile; uses cached profile id when API lookup misses. */
+export async function resolveMemberForPlayerWithFallback(
+  branchId: string,
+  player: OpenPlayPlayer,
+  cachedProfileId?: string | null
+): Promise<{ id: string; full_name: string } | null> {
+  const member = await resolveMemberForPlayer(branchId, player);
+  if (member) return member;
+  const profileId = cachedProfileId?.trim();
+  if (!profileId) return null;
+
+  const { createClient } = await import("@/lib/supabase/client");
+  const supabase = createClient();
+  const { data } = await supabase
+    .from("profiles")
+    .select("id, full_name")
+    .eq("id", profileId)
+    .maybeSingle();
+  if (data) {
+    return { id: data.id, full_name: data.full_name ?? "Member" };
+  }
+  return { id: profileId, full_name: player.full_name };
+}
+
 export async function assignPlayerKeychain(
   client: Client,
   playerId: string,
@@ -145,7 +273,7 @@ export async function assignPlayerKeychain(
     p_card_uid: cardUid,
     p_branch_id: branchId,
   });
-  if (error) throw error;
+  if (error) throw new Error(error.message);
   return mapPlayerRow(data as PlayerRow);
 }
 
@@ -153,7 +281,7 @@ export async function clearPlayerKeychain(client: Client, playerId: string) {
   const { data, error } = await client.rpc("clear_player_keychain", {
     p_player_id: playerId,
   });
-  if (error) throw error;
+  if (error) throw new Error(error.message);
   return mapPlayerRow(data as PlayerRow);
 }
 
