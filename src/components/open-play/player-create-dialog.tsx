@@ -4,8 +4,6 @@ import { useState } from "react";
 import { Loader2, Plus } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
-import { Label } from "@/components/ui/label";
 import {
   Dialog,
   DialogContent,
@@ -15,62 +13,24 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import {
-  SKILL_LEVELS,
-  SKILL_LEVEL_LABELS,
-  type SkillLevel,
-} from "@/lib/constants";
+  PlayerFormFields,
+  emptyPlayerForm,
+  playerFormFromPlayer,
+  playerFormToInput,
+  playerSelectClassName,
+  type PlayerFormState,
+} from "@/components/open-play/player-form-fields";
 import type { OpenPlayPlayer } from "@/types";
-import {
-  createPlayer,
-  updatePlayer,
-  type PlayerInput,
-} from "@/services/players";
+import { createPlayer, updatePlayer } from "@/services/players";
+import { sendPlayerWelcomeEmail } from "@/services/player-welcome";
 
-const GENDERS = ["male", "female"] as const;
-export type PlayerGender = (typeof GENDERS)[number];
-
-export const playerSelectClassName =
-  "flex h-10 w-full rounded-xl border border-border/70 bg-background/50 px-3 py-2 text-sm shadow-sm backdrop-blur-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/30";
-
-type PlayerFormState = {
-  fullName: string;
-  gender: PlayerGender;
-  skillLevel: SkillLevel;
-  address: string;
-  phone: string;
-  email: string;
+export {
+  emptyPlayerForm,
+  playerFormFromPlayer,
+  playerFormToInput,
+  playerSelectClassName,
 };
-
-export const emptyPlayerForm = (): PlayerFormState => ({
-  fullName: "",
-  gender: "male",
-  skillLevel: "intermediate",
-  address: "",
-  phone: "",
-  email: "",
-});
-
-export function playerFormToInput(form: PlayerFormState): PlayerInput {
-  return {
-    fullName: form.fullName.trim(),
-    gender: form.gender,
-    skillLevel: form.skillLevel,
-    address: form.address.trim() || null,
-    phone: form.phone.trim() || null,
-    email: form.email.trim() || null,
-  };
-}
-
-export function playerFormFromPlayer(player: OpenPlayPlayer): PlayerFormState {
-  return {
-    fullName: player.full_name,
-    gender: player.gender,
-    skillLevel: (player.skill_level as SkillLevel) || "intermediate",
-    address: player.address ?? "",
-    phone: player.phone ?? "",
-    email: player.email ?? "",
-  };
-}
+export type { PlayerFormState };
 
 export function PlayerCreateDialog({
   open,
@@ -109,7 +69,7 @@ export function PlayerCreateDialog({
   const savePlayer = async () => {
     const input = playerFormToInput(form);
     if (!input.fullName) {
-      toast.error("Name is required");
+      toast.error("Full name is required");
       return;
     }
 
@@ -123,9 +83,9 @@ export function PlayerCreateDialog({
                 ? {
                     ...p,
                     full_name: input.fullName,
+                    nickname: input.nickname ?? null,
                     gender: input.gender,
                     skill_level: input.skillLevel,
-                    address: input.address ?? null,
                     phone: input.phone ?? null,
                     email: input.email ?? null,
                     updated_at: new Date().toISOString(),
@@ -140,11 +100,13 @@ export function PlayerCreateDialog({
             id: `player-${Date.now()}`,
             branch_id: branchId ?? "branch-1",
             full_name: input.fullName,
+            nickname: input.nickname ?? null,
             gender: input.gender,
             skill_level: input.skillLevel,
-            address: input.address ?? null,
+            address: null,
             phone: input.phone ?? null,
             email: input.email ?? null,
+            nfc_keychain_uid: null,
             created_at: now,
             updated_at: now,
             deleted_at: null,
@@ -165,11 +127,28 @@ export function PlayerCreateDialog({
       const { createClient } = await import("@/lib/supabase/client");
       const supabase = createClient();
       if (editingId) {
-        await updatePlayer(supabase, editingId, input);
+        const updated = await updatePlayer(supabase, editingId, input);
         toast.success("Player updated");
+        onCreated?.(updated);
       } else {
         const created = await createPlayer(supabase, branchId, input);
         toast.success("Player created");
+        if (input.email?.trim()) {
+          try {
+            const welcome = await sendPlayerWelcomeEmail(branchId, input);
+            if (welcome.sent) {
+              toast.success(
+                "Welcome email sent with a link to create their password"
+              );
+            }
+          } catch (welcomeErr) {
+            const welcomeMessage =
+              welcomeErr instanceof Error
+                ? welcomeErr.message
+                : "Welcome email could not be sent";
+            toast.error(welcomeMessage);
+          }
+        }
         onCreated?.(created);
       }
       handleOpenChange(false);
@@ -191,97 +170,11 @@ export function PlayerCreateDialog({
           </DialogTitle>
           <DialogDescription>
             {editingId
-              ? "Update this player’s details."
-              : "Name, gender, and skill level are required."}
+              ? "Update contact details and open-play profile."
+              : "Full name, gender, and skill level are required."}
           </DialogDescription>
         </DialogHeader>
-        <div className="grid gap-3 sm:grid-cols-2">
-          <div className="space-y-1.5 sm:col-span-2">
-            <Label htmlFor="player-name">Name *</Label>
-            <Input
-              id="player-name"
-              value={form.fullName}
-              onChange={(e) =>
-                setForm((f) => ({ ...f, fullName: e.target.value }))
-              }
-              placeholder="Player full name"
-            />
-          </div>
-          <div className="space-y-1.5">
-            <Label htmlFor="player-gender">Gender *</Label>
-            <select
-              id="player-gender"
-              className={playerSelectClassName}
-              value={form.gender}
-              onChange={(e) =>
-                setForm((f) => ({
-                  ...f,
-                  gender: e.target.value as PlayerGender,
-                }))
-              }
-            >
-              {GENDERS.map((g) => (
-                <option key={g} value={g}>
-                  {g === "male" ? "Male" : "Female"}
-                </option>
-              ))}
-            </select>
-          </div>
-          <div className="space-y-1.5">
-            <Label htmlFor="player-skill">Skill level *</Label>
-            <select
-              id="player-skill"
-              className={playerSelectClassName}
-              value={form.skillLevel}
-              onChange={(e) =>
-                setForm((f) => ({
-                  ...f,
-                  skillLevel: e.target.value as SkillLevel,
-                }))
-              }
-            >
-              {SKILL_LEVELS.map((skill) => (
-                <option key={skill} value={skill}>
-                  {SKILL_LEVEL_LABELS[skill]}
-                </option>
-              ))}
-            </select>
-          </div>
-          <div className="space-y-1.5 sm:col-span-2">
-            <Label htmlFor="player-address">Address</Label>
-            <Input
-              id="player-address"
-              value={form.address}
-              onChange={(e) =>
-                setForm((f) => ({ ...f, address: e.target.value }))
-              }
-              placeholder="Optional"
-            />
-          </div>
-          <div className="space-y-1.5">
-            <Label htmlFor="player-phone">Contact No.</Label>
-            <Input
-              id="player-phone"
-              value={form.phone}
-              onChange={(e) =>
-                setForm((f) => ({ ...f, phone: e.target.value }))
-              }
-              placeholder="Optional"
-            />
-          </div>
-          <div className="space-y-1.5">
-            <Label htmlFor="player-email">Email Address</Label>
-            <Input
-              id="player-email"
-              type="email"
-              value={form.email}
-              onChange={(e) =>
-                setForm((f) => ({ ...f, email: e.target.value }))
-              }
-              placeholder="Optional"
-            />
-          </div>
-        </div>
+        <PlayerFormFields form={form} onChange={setForm} idPrefix="create" />
         <DialogFooter>
           <Button
             type="button"

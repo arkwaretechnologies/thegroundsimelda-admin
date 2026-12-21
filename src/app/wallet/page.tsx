@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import type { ColumnDef } from "@tanstack/react-table";
 import {
   Check,
@@ -11,6 +11,7 @@ import {
   Clock,
   CheckCircle2,
   Banknote,
+  Loader2,
 } from "lucide-react";
 import { toast } from "sonner";
 import { DashboardShell } from "@/components/layout/dashboard-shell";
@@ -21,46 +22,19 @@ import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Avatar, AvatarFallback } from "@/components/ui/avatar";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import { DEMO_MEMBERS, DEMO_WALLET } from "@/lib/demo-data";
+import { DEMO_WALLET } from "@/lib/demo-data";
 import { formatCurrency, formatDateTime, getInitials } from "@/lib/utils";
+import {
+  decideWalletTopup,
+  listBranchWalletTransactions,
+} from "@/services/wallet";
+import { useAuthStore } from "@/store";
 import type { WalletTransaction } from "@/types";
 
-const EXTRA_TX: WalletTransaction[] = [
-  {
-    id: "w3",
-    branch_id: "branch-1",
-    member_id: "m3",
-    type: "top_up",
-    amount: 500,
-    balance_before: 120,
-    balance_after: 620,
-    payment_method: "maya",
-    status: "pending",
-    reference: "MY-30219",
-    notes: null,
-    approved_by: null,
-    created_at: new Date(Date.now() - 1800000).toISOString(),
-    member: DEMO_MEMBERS[2],
-  },
-  {
-    id: "w4",
-    branch_id: "branch-1",
-    member_id: "m2",
-    type: "top_up",
-    amount: 1500,
-    balance_before: 800,
-    balance_after: 2300,
-    payment_method: "gcash",
-    status: "rejected",
-    reference: "GC-10022",
-    notes: "Invalid receipt",
-    approved_by: null,
-    created_at: new Date(Date.now() - 5400000).toISOString(),
-    member: DEMO_MEMBERS[1],
-  },
-];
-
-const STATUS_VARIANT: Record<WalletTransaction["status"], "success" | "warning" | "destructive" | "secondary"> = {
+const STATUS_VARIANT: Record<
+  WalletTransaction["status"],
+  "success" | "warning" | "destructive" | "secondary"
+> = {
   pending: "warning",
   approved: "success",
   rejected: "destructive",
@@ -69,11 +43,40 @@ const STATUS_VARIANT: Record<WalletTransaction["status"], "success" | "warning" 
 };
 
 export default function WalletPage() {
-  const [transactions, setTransactions] = useState<WalletTransaction[]>([
-    ...DEMO_WALLET,
-    ...EXTRA_TX,
-  ]);
+  const { isDemoMode, branch } = useAuthStore();
+  const [transactions, setTransactions] = useState<WalletTransaction[]>([]);
+  const [loading, setLoading] = useState(true);
   const [filter, setFilter] = useState<"all" | "pending" | "approved">("all");
+
+  const load = useCallback(async () => {
+    setLoading(true);
+    if (isDemoMode) {
+      setTransactions(DEMO_WALLET);
+      setLoading(false);
+      return;
+    }
+    if (!branch?.id) {
+      setTransactions([]);
+      setLoading(false);
+      return;
+    }
+    try {
+      const { createClient } = await import("@/lib/supabase/client");
+      const supabase = createClient();
+      const rows = await listBranchWalletTransactions(supabase, branch.id);
+      setTransactions(rows);
+    } catch (err) {
+      console.error(err);
+      toast.error("Failed to load wallet transactions");
+      setTransactions([]);
+    } finally {
+      setLoading(false);
+    }
+  }, [isDemoMode, branch?.id]);
+
+  useEffect(() => {
+    void load();
+  }, [load]);
 
   const stats = useMemo(() => {
     const todayTopups = transactions.filter(
@@ -92,19 +95,49 @@ export default function WalletPage() {
 
   const filtered = useMemo(() => {
     if (filter === "all") return transactions;
-    if (filter === "pending") return transactions.filter((t) => t.status === "pending");
-    return transactions.filter((t) => t.status === "approved" || t.status === "completed");
+    if (filter === "pending")
+      return transactions.filter((t) => t.status === "pending");
+    return transactions.filter(
+      (t) => t.status === "approved" || t.status === "completed"
+    );
   }, [transactions, filter]);
 
-  const updateStatus = (id: string, status: WalletTransaction["status"]) => {
-    setTransactions((prev) =>
-      prev.map((t) => (t.id === id ? { ...t, status } : t))
-    );
+  const updateStatus = async (
+    id: string,
+    status: WalletTransaction["status"]
+  ) => {
     const tx = transactions.find((t) => t.id === id);
-    if (status === "approved") {
-      toast.success(`Approved top-up for ${tx?.member?.full_name ?? "member"}`);
-    } else {
-      toast.error(`Rejected top-up for ${tx?.member?.full_name ?? "member"}`);
+    if (isDemoMode) {
+      setTransactions((prev) =>
+        prev.map((t) => (t.id === id ? { ...t, status } : t))
+      );
+      if (status === "approved") {
+        toast.success(
+          `Approved top-up for ${tx?.member?.full_name ?? "member"}`
+        );
+      } else {
+        toast.error(`Rejected top-up for ${tx?.member?.full_name ?? "member"}`);
+      }
+      return;
+    }
+
+    try {
+      const { createClient } = await import("@/lib/supabase/client");
+      const supabase = createClient();
+      await decideWalletTopup(supabase, id, status === "approved");
+      await load();
+      if (status === "approved") {
+        toast.success(
+          `Approved top-up for ${tx?.member?.full_name ?? "member"}`
+        );
+      } else {
+        toast.error(`Rejected top-up for ${tx?.member?.full_name ?? "member"}`);
+      }
+    } catch (err) {
+      console.error(err);
+      toast.error(
+        err instanceof Error ? err.message : "Could not update transaction"
+      );
     }
   };
 
@@ -119,7 +152,9 @@ export default function WalletPage() {
           return (
             <div className="flex items-center gap-3">
               <Avatar className="h-8 w-8">
-                <AvatarFallback>{getInitials(m?.full_name ?? "?")}</AvatarFallback>
+                <AvatarFallback>
+                  {getInitials(m?.full_name ?? "?")}
+                </AvatarFallback>
               </Avatar>
               <span className="font-medium">{m?.full_name ?? "Unknown"}</span>
             </div>
@@ -139,7 +174,9 @@ export default function WalletPage() {
         accessorKey: "amount",
         header: "Amount",
         cell: ({ row }) => (
-          <span className="font-semibold">{formatCurrency(row.original.amount)}</span>
+          <span className="font-semibold">
+            {formatCurrency(row.original.amount)}
+          </span>
         ),
       },
       {
@@ -185,7 +222,7 @@ export default function WalletPage() {
               <Button
                 size="sm"
                 variant="soft"
-                onClick={() => updateStatus(row.original.id, "approved")}
+                onClick={() => void updateStatus(row.original.id, "approved")}
               >
                 <Check className="h-3.5 w-3.5" />
                 Approve
@@ -193,7 +230,7 @@ export default function WalletPage() {
               <Button
                 size="sm"
                 variant="ghost"
-                onClick={() => updateStatus(row.original.id, "rejected")}
+                onClick={() => void updateStatus(row.original.id, "rejected")}
               >
                 <X className="h-3.5 w-3.5 text-destructive" />
                 Reject
@@ -203,7 +240,7 @@ export default function WalletPage() {
       },
     ],
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [transactions]
+    [transactions, isDemoMode]
   );
 
   return (
@@ -232,9 +269,24 @@ export default function WalletPage() {
       />
 
       <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
-        <StatWidget title="Today's Top-ups" value={stats.count} icon={Wallet} delay={0.05} />
-        <StatWidget title="Pending Approval" value={stats.pendingCount} icon={Clock} delay={0.1} />
-        <StatWidget title="Approved" value={stats.approvedCount} icon={CheckCircle2} delay={0.15} />
+        <StatWidget
+          title="Today's Top-ups"
+          value={stats.count}
+          icon={Wallet}
+          delay={0.05}
+        />
+        <StatWidget
+          title="Pending Approval"
+          value={stats.pendingCount}
+          icon={Clock}
+          delay={0.1}
+        />
+        <StatWidget
+          title="Approved"
+          value={stats.approvedCount}
+          icon={CheckCircle2}
+          delay={0.15}
+        />
         <StatWidget
           title="Total Volume"
           value={stats.totalAmount}
@@ -252,13 +304,20 @@ export default function WalletPage() {
             <TabsTrigger value="approved">Approved</TabsTrigger>
           </TabsList>
           <TabsContent value={filter}>
-            <DataTable
-              columns={columns}
-              data={filtered}
-              searchPlaceholder="Search transactions…"
-              emptyTitle="No transactions"
-              emptyDescription="Wallet activity will appear here."
-            />
+            {loading ? (
+              <div className="flex items-center justify-center py-16 text-muted-foreground">
+                <Loader2 className="mr-2 h-5 w-5 animate-spin" />
+                Loading transactions…
+              </div>
+            ) : (
+              <DataTable
+                columns={columns}
+                data={filtered}
+                searchPlaceholder="Search transactions…"
+                emptyTitle="No transactions"
+                emptyDescription="Wallet activity will appear here when members top up or staff record cash-ins."
+              />
+            )}
           </TabsContent>
         </Tabs>
       </div>

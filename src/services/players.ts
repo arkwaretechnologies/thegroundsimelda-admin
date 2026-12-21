@@ -8,9 +8,9 @@ type PlayerRow = Database["public"]["Tables"]["players"]["Row"];
 
 export type PlayerInput = {
   fullName: string;
+  nickname?: string | null;
   gender: "male" | "female";
   skillLevel: SkillLevel;
-  address?: string | null;
   phone?: string | null;
   email?: string | null;
 };
@@ -20,11 +20,13 @@ export function mapPlayerRow(row: PlayerRow): OpenPlayPlayer {
     id: row.id,
     branch_id: row.branch_id,
     full_name: row.full_name,
+    nickname: row.nickname ?? null,
     gender: (row.gender ?? "male") as "male" | "female",
     skill_level: row.skill_level ?? "intermediate",
     address: row.address ?? null,
     phone: row.phone ?? null,
     email: row.email ?? null,
+    nfc_keychain_uid: row.nfc_keychain_uid ?? null,
     created_at: row.created_at,
     updated_at: row.updated_at,
     deleted_at: row.deleted_at ?? null,
@@ -85,7 +87,7 @@ export async function createPlayer(
     p_full_name: input.fullName,
     p_gender: input.gender,
     p_skill_level: input.skillLevel,
-    p_address: input.address ?? undefined,
+    p_nickname: input.nickname ?? undefined,
     p_phone: input.phone ?? undefined,
     p_email: input.email ?? undefined,
   });
@@ -103,9 +105,53 @@ export async function updatePlayer(
     p_full_name: input.fullName,
     p_gender: input.gender,
     p_skill_level: input.skillLevel,
-    p_address: input.address ?? undefined,
+    p_nickname: input.nickname ?? undefined,
     p_phone: input.phone ?? undefined,
     p_email: input.email ?? undefined,
+  });
+  if (error) throw error;
+  return mapPlayerRow(data as PlayerRow);
+}
+
+export async function resolveMemberForPlayer(
+  branchId: string,
+  player: OpenPlayPlayer
+): Promise<{ id: string; full_name: string } | null> {
+  const res = await fetch("/api/players/resolve-member", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      branchId,
+      email: player.email,
+      phone: player.phone,
+      fullName: player.full_name,
+    }),
+  });
+  if (!res.ok) return null;
+  const data = (await res.json()) as {
+    member?: { id: string; full_name: string } | null;
+  };
+  return data.member ?? null;
+}
+
+export async function assignPlayerKeychain(
+  client: Client,
+  playerId: string,
+  branchId: string,
+  cardUid: string
+) {
+  const { data, error } = await client.rpc("assign_player_keychain", {
+    p_player_id: playerId,
+    p_card_uid: cardUid,
+    p_branch_id: branchId,
+  });
+  if (error) throw error;
+  return mapPlayerRow(data as PlayerRow);
+}
+
+export async function clearPlayerKeychain(client: Client, playerId: string) {
+  const { data, error } = await client.rpc("clear_player_keychain", {
+    p_player_id: playerId,
   });
   if (error) throw error;
   return mapPlayerRow(data as PlayerRow);

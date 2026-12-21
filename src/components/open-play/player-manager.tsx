@@ -4,10 +4,13 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import {
   ChevronLeft,
   ChevronRight,
+  CreditCard,
   Loader2,
+  Mail,
   Pencil,
   Plus,
   Search,
+  Sparkles,
   Trash2,
   UserPlus,
   Users,
@@ -26,25 +29,35 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
-import {
-  SKILL_LEVELS,
-  SKILL_LEVEL_LABELS,
-  type SkillLevel,
-} from "@/lib/constants";
 import type { OpenPlayPlayer } from "@/types";
 import {
   createPlayer,
   deletePlayer,
+  resolveMemberForPlayer,
   searchPlayers,
   updatePlayer,
-  type PlayerInput,
 } from "@/services/players";
-import { canPerform } from "@/lib/permissions";
+import { canAccessModule, canPerform } from "@/lib/permissions";
+import { ActivateMembershipDialog } from "@/components/memberships/activate-membership-dialog";
+import { DEMO_MEMBERS } from "@/lib/demo-data";
+import { listActiveMemberships } from "@/services/memberships";
+import {
+  sendPlayerPasswordResetLink,
+  sendPlayerWelcomeEmail,
+} from "@/services/player-welcome";
+import { canAssignPlayerKeychain } from "@/lib/player-permissions";
 import { useAuthStore } from "@/store";
 import { formatDate } from "@/lib/utils";
-
-const GENDERS = ["male", "female"] as const;
-type Gender = (typeof GENDERS)[number];
+import {
+  PlayerFormFields,
+  emptyPlayerForm,
+  playerFormFromPlayer,
+  playerFormToInput,
+  playerListDisplayName,
+  playerListMetaLine,
+  type PlayerFormState,
+} from "@/components/open-play/player-form-fields";
+import { AssignPlayerKeychainDialog } from "@/components/open-play/assign-player-keychain-dialog";
 
 const PAGE_SIZES = [20, 50, 100] as const;
 type PageSize = (typeof PAGE_SIZES)[number];
@@ -54,46 +67,6 @@ const selectClassName =
 
 const pageSizeSelectClassName =
   "flex h-8 rounded-lg border border-border/70 bg-background/50 px-2 text-xs shadow-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/30";
-
-type PlayerFormState = {
-  fullName: string;
-  gender: Gender;
-  skillLevel: SkillLevel;
-  address: string;
-  phone: string;
-  email: string;
-};
-
-const emptyForm = (): PlayerFormState => ({
-  fullName: "",
-  gender: "male",
-  skillLevel: "intermediate",
-  address: "",
-  phone: "",
-  email: "",
-});
-
-function toInput(form: PlayerFormState): PlayerInput {
-  return {
-    fullName: form.fullName.trim(),
-    gender: form.gender,
-    skillLevel: form.skillLevel,
-    address: form.address.trim() || null,
-    phone: form.phone.trim() || null,
-    email: form.email.trim() || null,
-  };
-}
-
-function fromPlayer(player: OpenPlayPlayer): PlayerFormState {
-  return {
-    fullName: player.full_name,
-    gender: player.gender,
-    skillLevel: (player.skill_level as SkillLevel) || "intermediate",
-    address: player.address ?? "",
-    phone: player.phone ?? "",
-    email: player.email ?? "",
-  };
-}
 
 export function PlayerManager({
   branchId,
@@ -118,9 +91,17 @@ export function PlayerManager({
   excludedPlayerIds?: Iterable<string>;
   excludedActionLabel?: string;
 }) {
-  const { role } = useAuthStore();
+  const { role, staff } = useAuthStore();
+  const adminModules = staff?.admin_modules ?? null;
   const isDirectory = variant === "directory";
   const canDelete = canPerform(role, "delete");
+  const canAssignKeychain = canAssignPlayerKeychain(role);
+  const canActivateMembership =
+    isDirectory &&
+    canAccessModule(role, "memberships", adminModules) &&
+    canPerform(role, "create");
+  const canSendPasswordReset =
+    isDirectory && canPerform(role, "edit");
   const excludedIds = useMemo(
     () => new Set(excludedPlayerIds ?? []),
     [excludedPlayerIds]
@@ -132,11 +113,30 @@ export function PlayerManager({
   const [pageSize, setPageSize] = useState<PageSize>(20);
   const [listVersion, setListVersion] = useState(0);
   const [searching, setSearching] = useState(false);
-  const [form, setForm] = useState<PlayerFormState>(emptyForm);
+  const [form, setForm] = useState<PlayerFormState>(emptyPlayerForm);
   const [editingId, setEditingId] = useState<string | null>(null);
+  const [editingPlayer, setEditingPlayer] = useState<OpenPlayPlayer | null>(
+    null
+  );
   const [formOpen, setFormOpen] = useState(false);
+  const [keychainOpen, setKeychainOpen] = useState(false);
+  const [keychainPlayer, setKeychainPlayer] = useState<OpenPlayPlayer | null>(
+    null
+  );
   const [saving, setSaving] = useState(false);
   const [busyId, setBusyId] = useState<string | null>(null);
+  const [membershipOpen, setMembershipOpen] = useState(false);
+  const [membershipMember, setMembershipMember] = useState<{
+    id: string;
+    full_name: string;
+  } | null>(null);
+  const [activeMembershipProfileIds, setActiveMembershipProfileIds] = useState(
+    () => new Set<string>()
+  );
+  const [playerToProfileId, setPlayerToProfileId] = useState(
+    () => new Map<string, string>()
+  );
+  const [membershipStatusVersion, setMembershipStatusVersion] = useState(0);
   const searchSeq = useRef(0);
 
   const filteredDemo = useMemo(() => {
@@ -146,6 +146,7 @@ export function PlayerManager({
     return list.filter(
       (p) =>
         p.full_name.toLowerCase().includes(q) ||
+        (p.nickname ?? "").toLowerCase().includes(q) ||
         (p.phone ?? "").toLowerCase().includes(q) ||
         (p.email ?? "").toLowerCase().includes(q)
     );
@@ -221,9 +222,160 @@ export function PlayerManager({
     };
   }, [isDemoMode, branchId, query, page, pageSize, filteredDemo, listVersion]);
 
+  useEffect(() => {
+    if (!canActivateMembership || !branchId || isDemoMode) {
+      setActiveMembershipProfileIds(new Set());
+      return;
+    }
+
+    let cancelled = false;
+    void (async () => {
+      try {
+        const { createClient } = await import("@/lib/supabase/client");
+        const supabase = createClient();
+        const rows = await listActiveMemberships(supabase, branchId);
+        if (cancelled) return;
+        setActiveMembershipProfileIds(
+          new Set(rows.map((row) => row.profile_id))
+        );
+      } catch {
+        if (!cancelled) setActiveMembershipProfileIds(new Set());
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    canActivateMembership,
+    branchId,
+    isDemoMode,
+    listVersion,
+    membershipStatusVersion,
+    membershipOpen,
+  ]);
+
+  useEffect(() => {
+    if (!canActivateMembership || !branchId || isDemoMode || results.length === 0) {
+      setPlayerToProfileId(new Map());
+      return;
+    }
+
+    let cancelled = false;
+    void (async () => {
+      const pairs = await Promise.all(
+        results.map(async (player) => {
+          const member = await resolveMemberForPlayer(branchId, player);
+          return [player.id, member?.id ?? ""] as const;
+        })
+      );
+      if (cancelled) return;
+      const next = new Map<string, string>();
+      for (const [playerId, profileId] of pairs) {
+        if (profileId) next.set(playerId, profileId);
+      }
+      setPlayerToProfileId(next);
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [canActivateMembership, branchId, isDemoMode, results]);
+
+  const playerHasActiveMembership = (player: OpenPlayPlayer) => {
+    const profileId = playerToProfileId.get(player.id);
+    return profileId ? activeMembershipProfileIds.has(profileId) : false;
+  };
+
   const resetForm = () => {
-    setForm(emptyForm());
+    setForm(emptyPlayerForm());
     setEditingId(null);
+    setEditingPlayer(null);
+  };
+
+  const applyPlayerUpdate = (updated: OpenPlayPlayer) => {
+    setResults((prev) =>
+      prev.map((p) => (p.id === updated.id ? updated : p))
+    );
+    if (editingId === updated.id) {
+      setEditingPlayer(updated);
+      setForm(playerFormFromPlayer(updated));
+    }
+    if (isDemoMode) {
+      onDemoPlayersChange(
+        demoPlayers.map((p) => (p.id === updated.id ? updated : p))
+      );
+    }
+  };
+
+  const openKeychain = (player: OpenPlayPlayer) => {
+    setKeychainPlayer(player);
+    setKeychainOpen(true);
+  };
+
+  const startActivateMembership = async (player: OpenPlayPlayer) => {
+    if (playerHasActiveMembership(player)) return;
+    setBusyId(player.id);
+    try {
+      if (isDemoMode) {
+        const demoMember =
+          DEMO_MEMBERS.find(
+            (m) =>
+              (player.email &&
+                m.email?.toLowerCase() === player.email.toLowerCase()) ||
+              (player.phone && m.phone === player.phone) ||
+              m.full_name.toLowerCase() === player.full_name.toLowerCase()
+          ) ?? DEMO_MEMBERS[0];
+        setMembershipMember({
+          id: demoMember.id,
+          full_name: demoMember.full_name,
+        });
+        setMembershipOpen(true);
+        return;
+      }
+
+      if (!branchId) {
+        toast.error("Select a branch first");
+        return;
+      }
+
+      const member = await resolveMemberForPlayer(branchId, player);
+      if (member) {
+        setMembershipMember(member);
+      } else {
+        setMembershipMember(null);
+        toast.message(
+          "No member account matched this player’s email or phone. Choose a member in the dialog."
+        );
+      }
+      setMembershipOpen(true);
+    } catch {
+      toast.error("Could not look up member account");
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const sendPasswordReset = async (player: OpenPlayPlayer) => {
+    if (!player.email?.trim()) {
+      toast.error("Add an email on the player profile first");
+      return;
+    }
+    setBusyId(player.id);
+    try {
+      if (isDemoMode) {
+        toast.success(`Reset link sent to ${player.email} (demo)`);
+        return;
+      }
+      await sendPlayerPasswordResetLink(player.email);
+      toast.success(`Password reset link sent to ${player.email}`);
+    } catch (err) {
+      const message =
+        err instanceof Error ? err.message : "Could not send reset link";
+      toast.error(message);
+    } finally {
+      setBusyId(null);
+    }
   };
 
   const openCreate = () => {
@@ -233,7 +385,8 @@ export function PlayerManager({
 
   const openEdit = (player: OpenPlayPlayer) => {
     setEditingId(player.id);
-    setForm(fromPlayer(player));
+    setEditingPlayer(player);
+    setForm(playerFormFromPlayer(player));
     setFormOpen(true);
   };
 
@@ -243,9 +396,9 @@ export function PlayerManager({
   };
 
   const savePlayer = async () => {
-    const input = toInput(form);
+    const input = playerFormToInput(form);
     if (!input.fullName) {
-      toast.error("Name is required");
+      toast.error("Full name is required");
       return;
     }
 
@@ -259,9 +412,9 @@ export function PlayerManager({
                 ? {
                     ...p,
                     full_name: input.fullName,
+                    nickname: input.nickname ?? null,
                     gender: input.gender,
                     skill_level: input.skillLevel,
-                    address: input.address ?? null,
                     phone: input.phone ?? null,
                     email: input.email ?? null,
                     updated_at: new Date().toISOString(),
@@ -276,11 +429,13 @@ export function PlayerManager({
             id: `player-${Date.now()}`,
             branch_id: branchId ?? "branch-1",
             full_name: input.fullName,
+            nickname: input.nickname ?? null,
             gender: input.gender,
             skill_level: input.skillLevel,
-            address: input.address ?? null,
+            address: null,
             phone: input.phone ?? null,
             email: input.email ?? null,
+            nfc_keychain_uid: null,
             created_at: now,
             updated_at: now,
             deleted_at: null,
@@ -305,6 +460,26 @@ export function PlayerManager({
       } else {
         await createPlayer(supabase, branchId, input);
         toast.success("Player created");
+        if (input.email?.trim()) {
+          try {
+            const welcome = await sendPlayerWelcomeEmail(branchId, input);
+            if (welcome.sent) {
+              toast.success(
+                "Welcome email sent with a link to create their password"
+              );
+            } else if (welcome.reason === "existing_account") {
+              toast.message(
+                "That email already has an account — password setup link was sent if applicable."
+              );
+            }
+          } catch (welcomeErr) {
+            const welcomeMessage =
+              welcomeErr instanceof Error
+                ? welcomeErr.message
+                : "Welcome email could not be sent";
+            toast.error(welcomeMessage);
+          }
+        }
       }
       handleFormOpenChange(false);
       reloadList(editingId ? undefined : { page: 1 });
@@ -369,7 +544,7 @@ export function PlayerManager({
             <Input
               id="player-search"
               className="pl-9"
-              placeholder="Search players by name, contact, or email…"
+              placeholder="Search by name, nickname, phone, or email…"
               value={query}
               onChange={(e) => setQuery(e.target.value)}
             />
@@ -409,18 +584,22 @@ export function PlayerManager({
                 <div className="min-w-0">
                   <div className="flex flex-wrap items-center gap-2">
                     <span className="truncate text-sm font-medium">
-                      {player.full_name}
+                      {playerListDisplayName(player)}
                     </span>
                     <Badge variant="outline" className="text-[10px]">
                       Player
                     </Badge>
+                    {player.nfc_keychain_uid ? (
+                      <Badge
+                        variant="secondary"
+                        className="font-mono text-[10px]"
+                      >
+                        NFC {player.nfc_keychain_uid}
+                      </Badge>
+                    ) : null}
                   </div>
                   <p className="text-xs text-muted-foreground">
-                    {player.gender === "male" ? "Male" : "Female"} ·{" "}
-                    {SKILL_LEVEL_LABELS[player.skill_level as SkillLevel] ??
-                      player.skill_level}
-                    {player.phone ? ` · ${player.phone}` : ""}
-                    {player.email ? ` · ${player.email}` : ""}
+                    {playerListMetaLine(player)}
                     {isDirectory
                       ? ` · Added ${formatDate(player.created_at)}`
                       : ""}
@@ -448,6 +627,57 @@ export function PlayerManager({
                       {excludedIds.has(player.id)
                         ? excludedActionLabel
                         : actionLabel}
+                    </Button>
+                  ) : null}
+                  {canAssignKeychain && isDirectory ? (
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      disabled={busyId === player.id || disabled}
+                      onClick={() => openKeychain(player)}
+                    >
+                      <CreditCard className="h-3.5 w-3.5" />
+                      NFC
+                    </Button>
+                  ) : null}
+                  {canSendPasswordReset && player.email ? (
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      disabled={busyId === player.id || disabled}
+                      title="Send password reset link to create a new password"
+                      onClick={() => void sendPasswordReset(player)}
+                    >
+                      {busyId === player.id ? (
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                      ) : (
+                        <Mail className="h-3.5 w-3.5" />
+                      )}
+                      Reset link
+                    </Button>
+                  ) : null}
+                  {canActivateMembership ? (
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      disabled={
+                        busyId === player.id ||
+                        disabled ||
+                        playerHasActiveMembership(player)
+                      }
+                      title={
+                        playerHasActiveMembership(player)
+                          ? "Membership is already active for this account"
+                          : undefined
+                      }
+                      onClick={() => void startActivateMembership(player)}
+                    >
+                      {busyId === player.id ? (
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                      ) : (
+                        <Sparkles className="h-3.5 w-3.5" />
+                      )}
+                      Activate membership
                     </Button>
                   ) : null}
                   <Button
@@ -536,118 +766,81 @@ export function PlayerManager({
             </DialogTitle>
             <DialogDescription>
               {editingId
-                ? "Update this player’s details."
-                : "Name, gender, and skill level are required."}
+                ? "Update contact details and open-play profile."
+                : "Full name, gender, and skill level are required."}
             </DialogDescription>
           </DialogHeader>
-          <div className="grid gap-3 sm:grid-cols-2">
-            <div className="space-y-1.5 sm:col-span-2">
-              <Label htmlFor="player-name">Name *</Label>
-              <Input
-                id="player-name"
-                value={form.fullName}
-                onChange={(e) =>
-                  setForm((f) => ({ ...f, fullName: e.target.value }))
-                }
-                placeholder="Player full name"
-              />
-            </div>
-            <div className="space-y-1.5">
-              <Label htmlFor="player-gender">Gender *</Label>
-              <select
-                id="player-gender"
-                className={selectClassName}
-                value={form.gender}
-                onChange={(e) =>
-                  setForm((f) => ({ ...f, gender: e.target.value as Gender }))
-                }
+          <PlayerFormFields
+            form={form}
+            onChange={setForm}
+            selectClassName={selectClassName}
+            idPrefix="dir"
+          />
+          <DialogFooter className="flex-col gap-2 sm:flex-row sm:justify-between">
+            {editingId && canAssignKeychain && editingPlayer ? (
+              <Button
+                type="button"
+                variant="outline"
+                className="w-full sm:mr-auto sm:w-auto"
+                disabled={saving}
+                onClick={() => openKeychain(editingPlayer)}
               >
-                {GENDERS.map((g) => (
-                  <option key={g} value={g}>
-                    {g === "male" ? "Male" : "Female"}
-                  </option>
-                ))}
-              </select>
-            </div>
-            <div className="space-y-1.5">
-              <Label htmlFor="player-skill">Skill level *</Label>
-              <select
-                id="player-skill"
-                className={selectClassName}
-                value={form.skillLevel}
-                onChange={(e) =>
-                  setForm((f) => ({
-                    ...f,
-                    skillLevel: e.target.value as SkillLevel,
-                  }))
-                }
+                <CreditCard className="h-4 w-4" />
+                Assign NFC keychain
+              </Button>
+            ) : (
+              <span />
+            )}
+            <div className="flex w-full justify-end gap-2 sm:w-auto">
+              <Button
+                type="button"
+                variant="ghost"
+                onClick={() => handleFormOpenChange(false)}
+                disabled={saving}
               >
-                {SKILL_LEVELS.map((skill) => (
-                  <option key={skill} value={skill}>
-                    {SKILL_LEVEL_LABELS[skill]}
-                  </option>
-                ))}
-              </select>
+                Cancel
+              </Button>
+              <Button
+                type="button"
+                onClick={() => void savePlayer()}
+                disabled={saving}
+              >
+                {saving ? (
+                  <Loader2 className="h-4 w-4 animate-spin" />
+                ) : (
+                  <Plus className="h-4 w-4" />
+                )}
+                {editingId ? "Save changes" : "Create player"}
+              </Button>
             </div>
-            <div className="space-y-1.5 sm:col-span-2">
-              <Label htmlFor="player-address">Address</Label>
-              <Input
-                id="player-address"
-                value={form.address}
-                onChange={(e) =>
-                  setForm((f) => ({ ...f, address: e.target.value }))
-                }
-                placeholder="Optional"
-              />
-            </div>
-            <div className="space-y-1.5">
-              <Label htmlFor="player-phone">Contact No.</Label>
-              <Input
-                id="player-phone"
-                value={form.phone}
-                onChange={(e) =>
-                  setForm((f) => ({ ...f, phone: e.target.value }))
-                }
-                placeholder="Optional"
-              />
-            </div>
-            <div className="space-y-1.5">
-              <Label htmlFor="player-email">Email Address</Label>
-              <Input
-                id="player-email"
-                type="email"
-                value={form.email}
-                onChange={(e) =>
-                  setForm((f) => ({ ...f, email: e.target.value }))
-                }
-                placeholder="Optional"
-              />
-            </div>
-          </div>
-          <DialogFooter>
-            <Button
-              type="button"
-              variant="ghost"
-              onClick={() => handleFormOpenChange(false)}
-              disabled={saving}
-            >
-              Cancel
-            </Button>
-            <Button
-              type="button"
-              onClick={() => void savePlayer()}
-              disabled={saving}
-            >
-              {saving ? (
-                <Loader2 className="h-4 w-4 animate-spin" />
-              ) : (
-                <Plus className="h-4 w-4" />
-              )}
-              {editingId ? "Save changes" : "Create player"}
-            </Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>
+
+      <AssignPlayerKeychainDialog
+        open={keychainOpen}
+        onOpenChange={setKeychainOpen}
+        player={keychainPlayer}
+        branchId={branchId}
+        isDemoMode={isDemoMode}
+        onAssigned={(updated) => {
+          applyPlayerUpdate(updated);
+          setKeychainPlayer(updated);
+        }}
+      />
+
+      <ActivateMembershipDialog
+        open={membershipOpen}
+        onOpenChange={(open) => {
+          setMembershipOpen(open);
+          if (!open) setMembershipMember(null);
+        }}
+        branchId={branchId ?? undefined}
+        isDemoMode={isDemoMode}
+        initialMember={membershipMember}
+        intent="activate"
+        onActivated={() => setMembershipStatusVersion((v) => v + 1)}
+      />
     </div>
   );
 }

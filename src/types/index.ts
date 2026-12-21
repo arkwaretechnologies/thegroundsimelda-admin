@@ -185,11 +185,13 @@ export interface OpenPlayPlayer {
   id: UUID;
   branch_id: UUID;
   full_name: string;
+  nickname: string | null;
   gender: "male" | "female";
   skill_level: string;
   address: string | null;
   phone: string | null;
   email: string | null;
+  nfc_keychain_uid: string | null;
   created_at: string;
   updated_at: string;
   deleted_at: string | null;

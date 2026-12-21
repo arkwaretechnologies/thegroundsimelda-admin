@@ -1344,6 +1344,8 @@ export type Database = {
           full_name: string
           gender: Database["public"]["Enums"]["gender"] | null
           id: string
+          nfc_keychain_uid: string | null
+          nickname: string | null
           phone: string | null
           skill_level: Database["public"]["Enums"]["skill_level"] | null
           updated_at: string
@@ -1358,6 +1360,8 @@ export type Database = {
           full_name: string
           gender?: Database["public"]["Enums"]["gender"] | null
           id?: string
+          nfc_keychain_uid?: string | null
+          nickname?: string | null
           phone?: string | null
           skill_level?: Database["public"]["Enums"]["skill_level"] | null
           updated_at?: string
@@ -1372,6 +1376,8 @@ export type Database = {
           full_name?: string
           gender?: Database["public"]["Enums"]["gender"] | null
           id?: string
+          nfc_keychain_uid?: string | null
+          nickname?: string | null
           phone?: string | null
           skill_level?: Database["public"]["Enums"]["skill_level"] | null
           updated_at?: string
@@ -2940,6 +2946,60 @@ export type Database = {
         }
         Returns: string
       }
+      assign_player_keychain: {
+        Args: {
+          p_branch_id: string
+          p_card_uid: string
+          p_player_id: string
+        }
+        Returns: {
+          address: string | null
+          branch_id: string
+          created_at: string
+          created_by: string | null
+          deleted_at: string | null
+          email: string | null
+          full_name: string
+          gender: Database["public"]["Enums"]["gender"] | null
+          id: string
+          nfc_keychain_uid: string | null
+          nickname: string | null
+          phone: string | null
+          skill_level: Database["public"]["Enums"]["skill_level"] | null
+          updated_at: string
+        }
+        SetofOptions: {
+          from: "*"
+          to: "players"
+          isOneToOne: true
+          isSetofReturn: false
+        }
+      }
+      clear_player_keychain: {
+        Args: { p_player_id: string }
+        Returns: {
+          address: string | null
+          branch_id: string
+          created_at: string
+          created_by: string | null
+          deleted_at: string | null
+          email: string | null
+          full_name: string
+          gender: Database["public"]["Enums"]["gender"] | null
+          id: string
+          nfc_keychain_uid: string | null
+          nickname: string | null
+          phone: string | null
+          skill_level: Database["public"]["Enums"]["skill_level"] | null
+          updated_at: string
+        }
+        SetofOptions: {
+          from: "*"
+          to: "players"
+          isOneToOne: true
+          isSetofReturn: false
+        }
+      }
       create_open_play_player: {
         Args: {
           p_address?: string
@@ -2947,6 +3007,7 @@ export type Database = {
           p_email?: string
           p_full_name: string
           p_gender: Database["public"]["Enums"]["gender"]
+          p_nickname?: string
           p_phone?: string
           p_skill_level: Database["public"]["Enums"]["skill_level"]
         }
@@ -2960,6 +3021,8 @@ export type Database = {
           full_name: string
           gender: Database["public"]["Enums"]["gender"] | null
           id: string
+          nfc_keychain_uid: string | null
+          nickname: string | null
           phone: string | null
           skill_level: Database["public"]["Enums"]["skill_level"] | null
           updated_at: string
@@ -2970,6 +3033,13 @@ export type Database = {
           isOneToOne: true
           isSetofReturn: false
         }
+      }
+      find_member_profile_by_email: {
+        Args: { p_branch_id?: string; p_email: string }
+        Returns: {
+          full_name: string
+          id: string
+        }[]
       }
       create_scheduled_open_play_session: {
         Args: {
@@ -3446,6 +3516,8 @@ export type Database = {
           full_name: string
           gender: Database["public"]["Enums"]["gender"] | null
           id: string
+          nfc_keychain_uid: string | null
+          nickname: string | null
           phone: string | null
           skill_level: Database["public"]["Enums"]["skill_level"] | null
           updated_at: string
@@ -3674,6 +3746,7 @@ export type Database = {
           p_email?: string
           p_full_name: string
           p_gender: Database["public"]["Enums"]["gender"]
+          p_nickname?: string
           p_phone?: string
           p_player_id: string
           p_skill_level: Database["public"]["Enums"]["skill_level"]
@@ -3688,6 +3761,8 @@ export type Database = {
           full_name: string
           gender: Database["public"]["Enums"]["gender"] | null
           id: string
+          nfc_keychain_uid: string | null
+          nickname: string | null
           phone: string | null
           skill_level: Database["public"]["Enums"]["skill_level"] | null
           updated_at: string
