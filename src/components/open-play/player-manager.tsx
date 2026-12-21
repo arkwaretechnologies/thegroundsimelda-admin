@@ -607,7 +607,7 @@ export function PlayerManager({
             <Input
               id="player-search"
               className="pl-9"
-              placeholder="Search by name, nickname, phone, or email…"
+              placeholder="Search by name, nickname, phone, email, or NFC ID…"
               value={query}
               onChange={(e) => setQuery(e.target.value)}
             />

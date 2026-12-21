@@ -245,6 +245,13 @@ export function NfcPlayerDialog() {
 
   async function finish(message: string) {
     toast.success(message);
+    if (typeof window !== "undefined") {
+      window.dispatchEvent(
+        new CustomEvent("open-play:session-updated", {
+          detail: { sessionId: selectedSession?.id ?? null },
+        })
+      );
+    }
     await Promise.all([refresh(), loadSessions()]);
   }
 

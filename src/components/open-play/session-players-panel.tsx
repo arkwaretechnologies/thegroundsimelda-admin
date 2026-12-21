@@ -168,6 +168,20 @@ export function SessionPlayersPanel({
     setRows(data);
   }
 
+  useEffect(() => {
+    if (isDemoMode) return;
+    const onUpdated = (event: Event) => {
+      const detail = (event as CustomEvent<{ sessionId?: string | null }>).detail;
+      if (detail?.sessionId && detail.sessionId !== session.id) return;
+      void loadLive().catch(() => undefined);
+    };
+    window.addEventListener("open-play:session-updated", onUpdated);
+    return () => {
+      window.removeEventListener("open-play:session-updated", onUpdated);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isDemoMode, session.id]);
+
   async function notifyChanged() {
     if (!onChanged) return;
     try {

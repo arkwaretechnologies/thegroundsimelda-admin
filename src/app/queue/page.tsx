@@ -299,6 +299,21 @@ export default function QueuePage() {
   const selectedSessionOpen = isDemoMode || selectedSession?.status === "open";
 
   useEffect(() => {
+    if (isDemoMode) return;
+    const onUpdated = (event: Event) => {
+      const detail = (event as CustomEvent<{ sessionId?: string | null }>).detail;
+      void loadLiveQueue(sessionId ?? detail?.sessionId ?? null).catch(
+        () => undefined
+      );
+    };
+    window.addEventListener("open-play:session-updated", onUpdated);
+    return () => {
+      window.removeEventListener("open-play:session-updated", onUpdated);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isDemoMode, sessionId, selectedDate]);
+
+  useEffect(() => {
     if (isDemoMode || !selectedSession || selectedSession.status !== "scheduled") {
       return;
     }
