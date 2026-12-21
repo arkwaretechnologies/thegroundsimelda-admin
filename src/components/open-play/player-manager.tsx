@@ -31,6 +31,7 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import type { OpenPlayPlayer } from "@/types";
+import type { SkillLevel } from "@/lib/constants";
 import {
   createPlayer,
   deletePlayer,
@@ -317,22 +318,51 @@ export function PlayerManager({
     setMembershipOpen(true);
   };
 
-  const sendPasswordReset = async (player: OpenPlayPlayer) => {
+  const sendAccountEmail = async (player: OpenPlayPlayer) => {
     if (!player.email?.trim()) {
       toast.error("Add an email on the player profile first");
       return;
     }
+    const needsSetup = !player.profile_id;
     setBusyId(player.id);
     try {
       if (isDemoMode) {
-        toast.success(`Reset link sent to ${player.email} (demo)`);
+        toast.success(
+          needsSetup
+            ? `Welcome link sent to ${player.email} (demo)`
+            : `Reset link sent to ${player.email} (demo)`
+        );
         return;
       }
-      await sendPlayerPasswordResetLink(player.email);
-      toast.success(`Password reset link sent to ${player.email}`);
+      if (needsSetup) {
+        if (!branchId) {
+          toast.error("Select a branch first");
+          return;
+        }
+        const welcome = await sendPlayerWelcomeEmail(branchId, {
+          fullName: player.full_name,
+          email: player.email,
+          phone: player.phone,
+          gender: player.gender,
+          skillLevel: player.skill_level as SkillLevel,
+        });
+        if (welcome.sent) {
+          toast.success(`Welcome link sent to ${player.email}`);
+          reloadList();
+        } else {
+          toast.error("Could not send welcome link");
+        }
+      } else {
+        await sendPlayerPasswordResetLink(player.email);
+        toast.success(`Password reset link sent to ${player.email}`);
+      }
     } catch (err) {
       const message =
-        err instanceof Error ? err.message : "Could not send reset link";
+        err instanceof Error
+          ? err.message
+          : needsSetup
+            ? "Could not send welcome link"
+            : "Could not send reset link";
       toast.error(message);
     } finally {
       setBusyId(null);
@@ -672,15 +702,19 @@ export function PlayerManager({
                       size="sm"
                       variant="outline"
                       disabled={busyId === player.id || disabled}
-                      title="Send password reset link to create a new password"
-                      onClick={() => void sendPasswordReset(player)}
+                      title={
+                        player.profile_id
+                          ? "Send password reset link to create a new password"
+                          : "Send welcome email with create-password link"
+                      }
+                      onClick={() => void sendAccountEmail(player)}
                     >
                       {busyId === player.id ? (
                         <Loader2 className="h-3.5 w-3.5 animate-spin" />
                       ) : (
                         <Mail className="h-3.5 w-3.5" />
                       )}
-                      Reset link
+                      {player.profile_id ? "Reset link" : "Welcome link"}
                     </Button>
                   ) : null}
                   {canActivateMembership ? (
